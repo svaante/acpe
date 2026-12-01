@@ -42,6 +42,7 @@
 (require 'diff-mode)
 (require 'eieio)
 (require 'jsonrpc)
+(require 'map)
 (require 'project)
 (require 'pulse)
 (require 'shr)
@@ -59,14 +60,14 @@
   "Shell command used to start the ACP agent."
   :type '(choice (string :tag "Command") (const :tag "None" nil)))
 
-;; Like shell.el, try to figure out where the f the agent went
-(defcustom acpe-dirtrack t
-  "Non-nil means prompt buffer `default-directory' follows the agent.
-The directory is taken from the locations reported by tool calls, or
-from the first `cd' in shell commands the agent runs, so commands like
-`shell', `find-file' and `vc-dir' start where the agent is doing its
-work, such as a worktree."
-  :type 'boolean)
+(defcustom acpe-tool-call-functions
+  (list #'acpe-dirtrack #'acpe-prtrack)
+  "Functions called for each tool call and tool call update.
+Each function is called with the connection and the tool call's data
+so far, a plist with keys such as :rawInput, :rawOutput and :locations.
+Use it to follow the agent around, or to pick things out of tool calls
+and keep them in `acpe-info'."
+  :type 'hook)
 
 (defcustom acpe-dirtrack-functions
   (list #'acpe--dirtrack-same-repository)
@@ -178,7 +179,12 @@ For `acpe-permission-hook'."
     :documentation "Cons (USED . SIZE) from usage_update.")
    (updated
     :accessor acpe--updated :initform nil
-    :documentation "Time of last message to or from the agent."))
+    :documentation "Time of last message to or from the agent.")
+   (info
+    :accessor acpe-info :initform nil
+    :documentation "Plist of information gathered about the session.
+Values are strings, shown in the header line and session list.  See
+`acpe-tool-call-functions'."))
   :documentation "ACP connection to a coding agent.")
 
 
@@ -478,20 +484,20 @@ For `acpe-permission-hook'."
                     (acpe--render-tool-call-line)
                     (concat "\n")
                     (acpe--prompt-insert conn))
-       (acpe--dirtrack conn update)
+       (run-hook-with-args 'acpe-tool-call-functions conn update)
        ;; Retry permission positioning now that tool_call is rendered.
        (acpe--update-permission-queue-positions conn))
       ("tool_call_update"
-       (acpe--dirtrack conn update)
-       (when-let* ((id (plist-get update :toolCallId)))
-         (apply #'acpe--update-tool-call conn id
-                ;; Terminal output is a snapshot of the command output
-                (if-let* ((output (thread-first update
-                                                (plist-get :_meta)
-                                                (plist-get :terminal_output)
-                                                (plist-get :data))))
-                    (cl-list* :rawOutput output update)
-                  update))))
+       ;; Terminal output is a snapshot of the command output
+       (when-let* ((output (thread-first update
+                                         (plist-get :_meta)
+                                         (plist-get :terminal_output)
+                                         (plist-get :data))))
+         (setq update (cl-list* :rawOutput output update)))
+       (run-hook-with-args 'acpe-tool-call-functions conn
+                           (or (when-let* ((id (plist-get update :toolCallId)))
+                                 (apply #'acpe--update-tool-call conn id update))
+                               update)))
       ("usage_update"
        (when-let* ((used (plist-get update :used))
                    (size (plist-get update :size)))
@@ -520,6 +526,9 @@ For `acpe-permission-hook'."
        )))
   nil)
 
+
+;;; Tool call functions
+
 (defun acpe--dirtrack-command (command)
   "Return the absolute directory of the first `cd' in COMMAND, or nil.
 The first `cd' is where the work happens; later ones are usually the
@@ -541,22 +550,24 @@ agent changing back."
       (when (file-name-absolute-p dir)
         dir))))
 
-(defun acpe--dirtrack (conn update)
-  "Set CONN's prompt buffer `default-directory' from tool call UPDATE.
-Use the first of UPDATE's locations, or else the first `cd' in the
-tool call's command."
-  (when-let* ((acpe-dirtrack)
-              (buffer (acpe--output-buffer conn))
+;; Like shell.el, try to figure out where the f the agent went
+(defun acpe-dirtrack (conn data)
+  "Make CONN's prompt buffer `default-directory' follow the agent.
+The directory is taken from the first of tool call DATA's locations,
+or else from the first `cd' in its command, so commands like `shell',
+`find-file' and `vc-dir' start where the agent is doing its work, such
+as a worktree.  For `acpe-tool-call-functions'."
+  (when-let* ((buffer (acpe--output-buffer conn))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
       (when-let* ((dir
-                   (if-let* ((path (plist-get (car (append (plist-get update :locations) nil))
+                   (if-let* ((path (plist-get (car (append (plist-get data :locations) nil))
                                               :path)))
                        (if (file-directory-p path)
                            path
                          (file-name-directory path))
                      (acpe--dirtrack-command
-                      (plist-get (plist-get update :rawInput) :command))))
+                      (plist-get (plist-get data :rawInput) :command))))
                   (dir (file-name-as-directory (expand-file-name dir)))
                   ((not (equal dir default-directory)))
                   ((file-directory-p dir))
@@ -582,6 +593,46 @@ the working directory, as worktrees of the same repository do."
           (when-let* ((common (common-dir working-dir)))
             (equal common (common-dir dir)))))))
 
+(defun acpe-prtrack (conn data)
+  "Store the pull request a tool call DATA links to in CONN's info.
+Look for a pull or merge request URL in the output of commands that
+create, check out, view or push to one, and add a button browsing it
+to the :prs string in `acpe-info', most recent first.
+For `acpe-tool-call-functions'."
+  (when-let* ((command (plist-get (plist-get data :rawInput) :command))
+              ((stringp command))
+              ((string-match-p
+                (rx (or (seq "gh" (+ space) "pr" (+ space)
+                             (or "create" "checkout" "view"))
+                        (seq "glab" (+ space) "mr" (+ space)
+                             (or "create" "checkout" "view"))
+                        (seq "git" (+ space) "push"))
+                    word-end)
+                command))
+              (output (plist-get data :rawOutput))
+              (output (format "%s" output))
+              ((string-match
+                (rx "https://" (+ (not (any space "/"))) "/"
+                    (+ (not space))
+                    (or "/pull/" "/-/merge_requests/")
+                    (group (+ digit)) word-end)
+                output)))
+    (let* ((url (match-string 0 output))
+           ;; Unlike `buttonize', text buttons print readably, so they
+           ;; survive the session store.
+           (button (make-text-button (concat "#" (match-string 1 output)) nil
+                                     'action #'browse-url
+                                     'button-data url
+                                     'help-echo url)))
+      (setf (plist-get (acpe-info conn) :prs)
+            (string-join (cons button
+                               (delete button
+                                       (split-string
+                                        (or (plist-get (acpe-info conn) :prs) ""))))
+                         " "))
+      (acpe--prompt-update-mode-line conn))))
+
+
 ;;; Output rendering
 
 (defun acpe--render-markdown (text)
@@ -705,7 +756,8 @@ If EXPANDED is non-nil details is hidden."
      'acpe-details t)))
 
 (defun acpe--update-tool-call (conn id &rest updates)
-  "Update tool call ID in CONN's buffer with UPDATES."
+  "Update tool call ID in CONN's buffer with UPDATES.
+Return the tool call's updated data, or nil if it is not in the buffer."
   (when-let* ((buffer (acpe--output-buffer conn))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
@@ -723,7 +775,8 @@ If EXPANDED is non-nil details is hidden."
                  (inhibit-read-only t))
             (delete-region start end)
             (goto-char start)
-            (insert rendered)))))))
+            (insert rendered))
+          data)))))
 
 (defun acpe--detail-expanded-p (start end)
   "Non-nil if acpe-detail is visible in START..END."
@@ -935,6 +988,7 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
                     ;; XXX Title is stored as :firstPrompt for compat
                     :firstPrompt ,(acpe--title conn)
                     :lastPrompt ,(acpe--last-prompt conn)
+                    :info ,(acpe-info conn)
                     :updatedAt ,(float-time))))
     (acpe--session-store-write
      (cons record (cl-remove (acpe--session-id conn) records
@@ -965,7 +1019,8 @@ history into it before responding."
     (setf (acpe--session-id conn) session-id
           (acpe--config-options conn) (plist-get existing :configOptions)
           (acpe--title conn) (plist-get existing :firstPrompt)
-          (acpe--last-prompt conn) (plist-get existing :lastPrompt))
+          (acpe--last-prompt conn) (plist-get existing :lastPrompt)
+          (acpe-info conn) (plist-get existing :info))
     (acpe--make-prompt-buffer conn)
     (when-let* ((result (acpe--request conn 'session/load
                                        `( :sessionId ,session-id
@@ -997,25 +1052,34 @@ history into it before responding."
           (or (append (plist-get result :configOptions) nil)
               (acpe--config-options source))
           (acpe--title conn) (acpe--title source)
-          (acpe--last-prompt conn) (acpe--last-prompt source))
+          (acpe--last-prompt conn) (acpe--last-prompt source)
+          (acpe-info conn) (copy-sequence (acpe-info source)))
     ;; Save now, the fork already has history
     (acpe--session-save conn))
   (acpe--prompt-update-mode-line conn))
 
 (defun acpe--prompt-update-mode-line (conn)
   "Force mode-line update in CONN's prompt buffer.
-Also show CONN's title in the header line, once it has one."
+Also show CONN's title and info in the header line, once it has
+either."
   (when-let* ((buffer (acpe--output-buffer conn))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
-      (when (and (acpe--title conn) (not header-line-format))
+      (when (and (or (acpe--title conn) (acpe-info conn))
+                 (not header-line-format))
         (header-line-indent-mode)
         (setq header-line-format
               '("" header-line-indent
                 (:eval (string-replace
                         "%" "%%" (acpe--list-first-line
                                   (and acpe--connection
-                                       (acpe--title acpe--connection))))))))
+                                       (acpe--title acpe--connection)))))
+                (:eval (and acpe--connection
+                            (acpe-info acpe--connection)
+                            (concat " " (string-replace
+                                         "%" "%%" (string-join
+                                                   (map-values (acpe-info acpe--connection))
+                                                   " "))))))))
       (force-mode-line-update))))
 
 (defun acpe--build-prompt-content (text)
@@ -1626,7 +1690,8 @@ of an entry is either a connection or a session store record."
                  (file-name-nondirectory (directory-file-name dir))
                "")
              (acpe--list-first-line (or (acpe--title conn)
-                                        (acpe--last-prompt conn))))))
+                                        (acpe--last-prompt conn)))
+             (string-join (map-values (acpe-info conn)) " "))))
     acpe--connections)
    (when acpe-list--show-inactive
      (cl-loop
@@ -1643,7 +1708,8 @@ of an entry is either a connection or a session store record."
                              (float-time (time-since (plist-get record :updatedAt))))
              (file-name-nondirectory
               (directory-file-name (plist-get record :workingDirectory)))
-             (acpe--list-first-line (or title prompt))))))))
+             (acpe--list-first-line (or title prompt))
+             (string-join (map-values (plist-get record :info)) " ")))))))
 
 (defun acpe--list-first-line (text)
   "Return the first non-empty line of TEXT, or the empty string."
@@ -1676,7 +1742,8 @@ of an entry is either a connection or a session store record."
         [("Status"    6 t)
          ("Updated"   15 acpe--list-updated-less-p)
          ("Directory" 25 t)
-         ("Title"     0 t)])
+         ("Title"     50 t)
+         ("Info"      0 t)])
   (setq tabulated-list-entries #'acpe--list-entries)
   (setq tabulated-list-sort-key '("Updated"))
   (setq-local quit-window-kill-buffer t)
