@@ -102,6 +102,11 @@ or nil for none.  Only sent to agents that support system prompts."
 Called with the connection as argument."
   :type 'hook)
 
+(defcustom acpe-output-hook '(acpe-smart-scroll)
+  "Hook run in the prompt buffer after output is inserted."
+  :type 'hook
+  :options '(acpe-smart-scroll))
+
 (defcustom acpe-permission-hook '(acpe-notify-permission)
   "Hook run when the agent requests permission to perform action.
 Called with the connection as argument."
@@ -1641,7 +1646,8 @@ project, see `acpe-dirtrack'."
           (apply #'insert args))
         ;; Keep comint's input-start marker aligned.
         (when (and comint-last-prompt acpe--output-end)
-          (move-marker (car comint-last-prompt) acpe--output-end))))))
+          (move-marker (car comint-last-prompt) acpe--output-end)))
+      (run-hooks 'acpe-output-hook))))
 
 (defun acpe--emit-input-prompt (conn)
   "Re-emit the input prompt via CONN's dummy comint process."
@@ -1726,6 +1732,57 @@ project, see `acpe-dirtrack'."
                                       (acpe--last-prompt conn))))
                  (format "Session `%s' continued...\n\n" title)))))
       (acpe--prompt-update-mode-line conn))))
+
+
+;;; Smart scroll
+
+(defun acpe--smart-scroll-anchor ()
+  "Return the start of output after the last tool call or user input."
+  (save-excursion
+    (goto-char
+     (apply #'max (point-min)
+            (if (and (markerp comint-last-input-end)
+                     (marker-position comint-last-input-end)
+                     (<= comint-last-input-end acpe--output-end))
+                (marker-position comint-last-input-end)
+              (point-min))
+            (mapcar (lambda (prop)
+                      (goto-char acpe--output-end)
+                      (if-let* ((match (text-property-search-backward
+                                        prop nil (lambda (_ v) v))))
+                          (prop-match-end match)
+                        (point-min)))
+                    '(acpe-tool-call-id acpe-user-message))))
+    (skip-chars-forward "\n" acpe--output-end)
+    (point)))
+
+(defun acpe-smart-scroll ()
+  "Stop following output at the first text after the last tool call.
+Like `eshell-smart-initialize', windows following the prompt scroll
+along with output until that text reaches the top of the window,
+then point is left there.  Typing jumps back to the prompt, see
+`comint-scroll-to-bottom-on-input'.  For `acpe-output-hook'."
+  (when-let* ((acpe--output-end)
+              (anchor (acpe--smart-scroll-anchor)))
+    (dolist (window (get-buffer-window-list nil nil t))
+      (let ((parked (window-parameter window 'acpe--smart-scroll)))
+        (when (or (>= (window-point window) acpe--output-end)
+                  (and (markerp parked)
+                       (eql (window-point window) (marker-position parked))))
+          (when (markerp parked)
+            (set-marker parked nil))
+          (let ((height (window-body-height window t)))
+            (if (<= (cdr (window-text-pixel-size window anchor (point-max)
+                                                 nil (1+ height)))
+                    height)
+                (progn
+                  (when parked
+                    (set-window-point window (point-max)))
+                  (set-window-parameter window 'acpe--smart-scroll nil))
+              (set-window-start window anchor)
+              (set-window-point window anchor)
+              (set-window-parameter window 'acpe--smart-scroll
+                                    (copy-marker anchor)))))))))
 
 
 ;;; List
