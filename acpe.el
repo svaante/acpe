@@ -1998,40 +1998,63 @@ project, see `acpe-dirtrack'."
     (skip-chars-forward "\n" acpe--output-end)
     (point)))
 
+(defvar-local acpe--smart-scroll-parked nil
+  "Marker where smart scroll last left windows, or nil.")
+
 (defun acpe--smart-scroll-reset (buffer)
   "Forget where windows showing BUFFER were parked by smart scroll."
-  (dolist (window (get-buffer-window-list buffer nil t))
-    (when-let* ((parked (window-parameter window 'acpe--smart-scroll)))
-      (set-marker parked nil)
-      (set-window-parameter window 'acpe--smart-scroll nil))))
+  (with-current-buffer buffer
+    (when acpe--smart-scroll-parked
+      (set-marker acpe--smart-scroll-parked nil)
+      (setq acpe--smart-scroll-parked nil))))
+
+(defun acpe--smart-scroll-window (window anchor parked)
+  "Scroll WINDOW to follow output or park it at ANCHOR.
+PARKED is where WINDOW was last parked, or nil.  Return non-nil if
+WINDOW was parked."
+  (when (or (>= (window-point window) acpe--output-end)
+            (eql (window-point window) parked))
+    (let ((height (window-body-height window t)))
+      (if (<= (cdr (window-text-pixel-size window anchor (point-max)
+                                           nil (1+ height)))
+              height)
+          (progn
+            (when parked
+              (set-window-point window (point-max)))
+            nil)
+        (set-window-start window anchor)
+        (set-window-point window anchor)
+        t))))
 
 (defun acpe-smart-scroll ()
   "Stop following output at the first text after the last tool call.
 Like `eshell-smart-initialize', windows following the prompt scroll
 along with output until that text reaches the top of the window,
 then point is left there.  Typing jumps back to the prompt, see
-`comint-scroll-to-bottom-on-input'.  For `acpe-output-hook'."
+`comint-scroll-to-bottom-on-input'.  If no window shows the buffer,
+it is shown in a temporary one, so point is left there when it is
+displayed.  For `acpe-output-hook'."
   (when-let* ((acpe--output-end)
               (anchor (acpe--smart-scroll-anchor)))
-    (dolist (window (get-buffer-window-list nil nil t))
-      (let ((parked (window-parameter window 'acpe--smart-scroll)))
-        (when (or (>= (window-point window) acpe--output-end)
-                  (and (markerp parked)
-                       (eql (window-point window) (marker-position parked))))
-          (when (markerp parked)
-            (set-marker parked nil))
-          (let ((height (window-body-height window t)))
-            (if (<= (cdr (window-text-pixel-size window anchor (point-max)
-                                                 nil (1+ height)))
-                    height)
-                (progn
-                  (when parked
-                    (set-window-point window (point-max)))
-                  (set-window-parameter window 'acpe--smart-scroll nil))
-              (set-window-start window anchor)
-              (set-window-point window anchor)
-              (set-window-parameter window 'acpe--smart-scroll
-                                    (copy-marker anchor)))))))))
+    (let* ((parked (and acpe--smart-scroll-parked
+                        (marker-position acpe--smart-scroll-parked)))
+           (windows (get-buffer-window-list nil nil t))
+           (parked-p
+            (if windows
+                (let (parked-p)
+                  (dolist (window windows parked-p)
+                    (when (acpe--smart-scroll-window window anchor parked)
+                      (setq parked-p t))))
+              (save-window-excursion
+                (let ((window (frame-first-window)))
+                  (set-window-dedicated-p window nil)
+                  (set-window-buffer window (current-buffer))
+                  ;; Selected, so moving its point moves the buffer's
+                  (with-selected-window window
+                    (acpe--smart-scroll-window window anchor parked)))))))
+      (acpe--smart-scroll-reset (current-buffer))
+      (when parked-p
+        (setq acpe--smart-scroll-parked (copy-marker anchor))))))
 
 
 ;;; Capture
