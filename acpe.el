@@ -155,6 +155,9 @@ For `acpe-permission-hook'."
    (capabilities
     :accessor acpe--capabilities :initform nil
     :documentation "Agent capabilities from initialize response.")
+   (steering-p
+    :accessor acpe--steering-p :initform nil
+    :documentation "Non-nil if the agent accepts `_session/steering'.")
    (session-id
     :accessor acpe--session-id :initform nil
     :documentation "Current session identifier.")
@@ -1046,6 +1049,8 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
       (error "[acpe] Protocol version mismatch (client=%d agent=%d)"
              1 agent-version))
     (setf (acpe--capabilities conn) (plist-get result :agentCapabilities))
+    (setf (acpe--steering-p conn)
+          (eq t (map-nested-elt result '(:_meta :steering :supported))))
     (setf (acpe--initialized-p conn) t)
     result))
 
@@ -1267,7 +1272,9 @@ Spans with acpe-lazy-insert property become resource blocks."
 ;;; Commands
 
 (defun acpe-send-prompt (conn text)
-  "Send TEXT as a prompt to CONN."
+  "Send TEXT as a prompt to CONN.
+If a turn is running and the agent supports steering, inject TEXT
+into that turn instead."
   (unless (acpe--initialized-p conn)
     (user-error "Connection not initialized"))
   (unless (acpe--session-id conn)
@@ -1288,26 +1295,48 @@ Spans with acpe-lazy-insert property become resource blocks."
     (when-let* ((buffer (acpe--output-buffer conn))
                 ((buffer-live-p buffer)))
       (acpe--smart-scroll-reset buffer))
-    (acpe--request
-     conn 'session/prompt
-     `( :sessionId ,(acpe--session-id conn)
-        :prompt ,prompt)
-     (lambda (result error)
-       (acpe--flush-thought-chunks conn)
-       (acpe--flush-message-chunks conn)
-       (setf (acpe--cancelling conn) nil)
-       (acpe--session-save conn)
-       (when error
-         (acpe--prompt-insert
-          conn "\n" (propertize error 'font-lock-face 'error)))
-       (when-let* ((reason (plist-get result :stopReason))
-                   ((not (equal reason "end_turn" ))))
-         (acpe--prompt-insert
-          conn "\n" (propertize reason 'font-lock-face 'warning)))
-       (setf (acpe--unseen conn)
-             (not (get-buffer-window (acpe--output-buffer conn) 'visible)))
-       (acpe--prompt-update-mode-line conn)
-       (run-hook-with-args 'acpe-finished-hook conn)))))
+    (if (and (acpe--steering-p conn)
+             (> (jsonrpc-continuation-count conn) 0))
+        (acpe--steer conn prompt)
+      (acpe--session-prompt conn prompt))))
+
+(defun acpe--steer (conn prompt)
+  "Inject PROMPT into CONN's running turn.
+Fall back to `acpe--session-prompt' if the turn has already ended."
+  (acpe--request
+   conn '_session/steering
+   `( :sessionId ,(acpe--session-id conn)
+      :prompt ,prompt
+      :_meta (:steering (:idleBehavior "promptRequired")))
+   (lambda (result error)
+     (cond (error
+            (acpe--prompt-insert
+             conn "\n" (propertize error 'font-lock-face 'error)))
+           ((equal (plist-get result :outcome) "promptRequired")
+            (acpe--session-prompt conn prompt))))))
+
+(defun acpe--session-prompt (conn prompt)
+  "Send content-block vector PROMPT to CONN as a new turn."
+  (acpe--request
+   conn 'session/prompt
+   `( :sessionId ,(acpe--session-id conn)
+      :prompt ,prompt)
+   (lambda (result error)
+     (acpe--flush-thought-chunks conn)
+     (acpe--flush-message-chunks conn)
+     (setf (acpe--cancelling conn) nil)
+     (acpe--session-save conn)
+     (when error
+       (acpe--prompt-insert
+        conn "\n" (propertize error 'font-lock-face 'error)))
+     (when-let* ((reason (plist-get result :stopReason))
+                 ((not (equal reason "end_turn" ))))
+       (acpe--prompt-insert
+        conn "\n" (propertize reason 'font-lock-face 'warning)))
+     (setf (acpe--unseen conn)
+           (not (get-buffer-window (acpe--output-buffer conn) 'visible)))
+     (acpe--prompt-update-mode-line conn)
+     (run-hook-with-args 'acpe-finished-hook conn))))
 
 (defun acpe-restart (conn)
   "Start a new session on CONN, discarding the current context."
