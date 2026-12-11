@@ -199,7 +199,7 @@ For `acpe-permission-hook'."
     :accessor acpe--waiting :initform nil
     :documentation "Time since the session has been waiting on the user, or nil.
 Set when a turn finishes or a permission is requested, cleared when the
-user replies, cancels or calls `acpe-dismiss'.")
+user replies or cancels.  See `acpe--next-error'.")
    (info
     :accessor acpe-info :initform nil
     :documentation "Plist of information gathered about the session.
@@ -264,8 +264,7 @@ Values are strings, shown in the header line and session list.  See
       (setf (acpe--pending-permissions conn)
             (append (acpe--pending-permissions conn)
                     (list (list :id id :method method :deferred result))))
-      (unless (acpe--waiting conn)
-        (setf (acpe--waiting conn) (current-time)))
+      (acpe--start-waiting conn)
       (acpe--update-permission-queue-positions conn)
       (cl-return-from jsonrpc-connection-send))
     (when method
@@ -1333,8 +1332,10 @@ Fall back to `acpe--session-prompt' if the turn has already ended."
    (lambda (result error)
      (acpe--flush-thought-chunks conn)
      (acpe--flush-message-chunks conn)
-     (setf (acpe--waiting conn) (unless (acpe--cancelling conn) (current-time))
-           (acpe--cancelling conn) nil)
+     (if (acpe--cancelling conn)
+         (setf (acpe--waiting conn) nil)
+       (acpe--start-waiting conn))
+     (setf (acpe--cancelling conn) nil)
      (acpe--session-save conn)
      (when error
        (acpe--prompt-insert
@@ -1561,78 +1562,51 @@ ALLOW-ALWAYS sends allow_always instead of allow_once."
                     (or (cl-position (acpe--output-buffer conn) buffers)
                         most-positive-fixnum)))))
 
-(defun acpe--prompt-buffer-p (buffer)
-  "Return non-nil if BUFFER is a live acpe prompt buffer."
-  (and (buffer-live-p buffer)
-       (provided-mode-derived-p (buffer-local-value 'major-mode buffer)
-                                'acpe-prompt-mode)))
+;;; Waiting sessions
 
-;;;###autoload
-(defun acpe-dismiss (conn)
-  "Stop CONN from waiting on you without replying.
-It is skipped by `acpe-next-active-buffer' until its next turn ends."
-  (interactive (list (acpe--live-connection)))
-  (when (acpe--pending-permissions conn)
-    (user-error "Pending permission request"))
-  (setf (acpe--waiting conn) nil)
-  (message "Dismissed"))
+(defun acpe--start-waiting (conn)
+  "Mark CONN as waiting on the user.
+Like a compilation, make its buffer the `next-error' buffer."
+  (unless (acpe--waiting conn)
+    (setf (acpe--waiting conn) (current-time)))
+  (when (buffer-live-p (acpe--output-buffer conn))
+    (setq next-error-last-buffer (acpe--output-buffer conn))))
 
-(defvar acpe--active-position nil
-  "Waiting time of the session last visited by `acpe-next-active-buffer'.")
+(defvar acpe--next-error-position nil
+  "Waiting time of the session last visited by `acpe--next-error'.")
 
-;;;###autoload
-(defun acpe-next-active-buffer (&optional n)
-  "Switch to the next session buffer waiting on you.
-Waiting sessions are ordered by how long they have been waiting and
-cycled through in that order, so visiting a session keeps its place.
-A session stops waiting when you reply, cancel or `acpe-dismiss' it.
-With prefix argument N, move N sessions; negative N moves backward.
-If no session is waiting, switch back to the most recent non-session
-buffer."
-  (interactive "p")
-  (let* ((n (or n 1))
-         (conns (cl-sort
-                 (cl-remove-if-not
-                  (lambda (conn)
-                    (and (acpe--waiting conn)
-                         (acpe--prompt-buffer-p (acpe--output-buffer conn))))
-                  acpe--connections)
-                 #'time-less-p :key #'acpe--waiting))
-         (current (or (and acpe--connection (acpe--waiting acpe--connection))
-                      acpe--active-position))
-         ;; Index of the first session after CURRENT, or 0 when wrapping.
-         (after (or (and current
-                         (cl-position-if (lambda (conn)
-                                           (time-less-p current (acpe--waiting conn)))
-                                         conns))
-                    0))
-         ;; Non-nil if CURRENT is still in the queue, just before AFTER.
+(defun acpe--next-error (n &optional reset)
+  "Visit the Nth next session waiting on the user, for `next-error-function'.
+Waiting sessions are visited in the order they started waiting, wrapping
+around, so visiting a session keeps its place until the user replies or
+cancels.  With RESET, start from the first."
+  (let* ((conns (or (cl-sort
+                     (cl-remove-if-not
+                      (lambda (conn)
+                        (and (acpe--waiting conn)
+                             (buffer-live-p (acpe--output-buffer conn))))
+                      acpe--connections)
+                     #'time-less-p :key #'acpe--waiting)
+                    (user-error "No acpe session waiting")))
+         (selected (buffer-local-value 'acpe--connection (window-buffer)))
+         (current (unless reset
+                    (or (and selected (acpe--waiting selected))
+                        acpe--next-error-position)))
+         ;; Number of waiting sessions up to and including CURRENT.
+         (after (if current
+                    (cl-count-if-not (lambda (conn)
+                                       (time-less-p current (acpe--waiting conn)))
+                                     conns)
+                  0))
+         ;; Non-nil if CURRENT is still waiting, just before AFTER.
          (here (and current (cl-find current conns
                                      :key #'acpe--waiting :test #'equal)))
-         (conn (when conns
-                 (nth (mod (if (or here (> n 0))
-                               (+ after n -1)
-                             (+ after n))
-                           (length conns))
-                      conns))))
-    (cond (conn
-           (setq acpe--active-position (acpe--waiting conn))
-           (switch-to-buffer (acpe--output-buffer conn))
-           (message "%d session%s waiting" (length conns)
-                    (if (cdr conns) "s" "")))
-          ((acpe--prompt-buffer-p (current-buffer))
-           (switch-to-buffer
-            (cl-find-if (lambda (buffer)
-                          (not (or (acpe--prompt-buffer-p buffer)
-                                   (string-prefix-p " " (buffer-name buffer)))))
-                        (buffer-list))))
-          (t (message "No acpe session waiting")))))
-
-(defun acpe-previous-active-buffer (&optional n)
-  "Switch to the previous session buffer waiting on you.
-See `acpe-next-active-buffer'."
-  (interactive "p")
-  (acpe-next-active-buffer (- (or n 1))))
+         (conn (nth (mod (+ after n (if (or here (> n 0)) -1 0))
+                         (length conns))
+                    conns)))
+    (setq acpe--next-error-position (acpe--waiting conn))
+    (pop-to-buffer (acpe--output-buffer conn)
+                   '((display-buffer-reuse-window display-buffer-same-window)))))
 
 (defun acpe--project-dir (&optional dir)
   "Return the project root of DIR, or DIR itself if not in a project.
@@ -1800,21 +1774,13 @@ project, see `acpe-dirtrack'."
   "C-c f"   #'acpe-fork
   "C-c r"   #'acpe-rename
   "C-c m"   #'acpe-mode-next
-  "C-c M"   #'acpe-mode-previous
-  "C-c d"   #'acpe-dismiss
-  "C-c C-SPC" #'acpe-next-active-buffer)
+  "C-c M"   #'acpe-mode-previous)
 
 (define-minor-mode acpe-control-mode
   "Minor mode providing acpe commands in prompt, diff, and plan buffers."
   :keymap acpe-control-mode-map
   (when acpe-control-mode
     (setq-local quit-window-kill-buffer t)))
-
-(defvar-keymap acpe-active-buffer-repeat-map
-  :doc "Repeat map for `acpe-next-active-buffer'."
-  :repeat t
-  "C-SPC"   #'acpe-next-active-buffer
-  "C-S-SPC" #'acpe-previous-active-buffer)
 
 (defvar-keymap acpe-mode-cycle-repeat-map
   :doc "Repeat map for `acpe-mode-next'/`acpe-mode-previous'."
@@ -1832,9 +1798,7 @@ project, see `acpe-dirtrack'."
   "C-c r"      #'acpe-rename
   "TAB"        #'acpe-toggle-detail-at-point
   "C-c m"      #'acpe-mode-next
-  "C-c M"      #'acpe-mode-previous
-  "C-c d"      #'acpe-dismiss
-  "C-c C-SPC"  #'acpe-next-active-buffer)
+  "C-c M"      #'acpe-mode-previous)
 
 (define-derived-mode acpe-prompt-mode comint-mode "Acpe"
   "Major mode for interacting with an ACP agent."
@@ -1844,6 +1808,7 @@ project, see `acpe-dirtrack'."
               comint-input-sender #'acpe--prompt-input-sender
               comint-prompt-regexp (concat "^" (regexp-quote acpe--input-prompt))
               comint-process-echoes nil
+              next-error-function #'acpe--next-error
               scroll-conservatively 101
               acpe--prompt-overlay-arrow (make-marker)
               imenu-generic-expression
