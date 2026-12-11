@@ -192,6 +192,9 @@ For `acpe-permission-hook'."
    (updated
     :accessor acpe--updated :initform nil
     :documentation "Time of last message to or from the agent.")
+   (unseen
+    :accessor acpe--unseen :initform nil
+    :documentation "Non-nil if the last turn finished while not displayed.")
    (info
     :accessor acpe-info :initform nil
     :documentation "Plist of information gathered about the session.
@@ -1268,7 +1271,8 @@ Spans with acpe-lazy-insert property become resource blocks."
     (user-error "Connection not initialized"))
   (unless (acpe--session-id conn)
     (user-error "No active session"))
-  (setf (acpe--last-prompt conn) (substring-no-properties text))
+  (setf (acpe--last-prompt conn) (substring-no-properties text)
+        (acpe--unseen conn) nil)
   (let* ((embedded-p
           (eq t (plist-get
                  (plist-get (acpe--capabilities conn) :promptCapabilities)
@@ -1299,6 +1303,8 @@ Spans with acpe-lazy-insert property become resource blocks."
                    ((not (equal reason "end_turn" ))))
          (acpe--prompt-insert
           conn "\n" (propertize reason 'font-lock-face 'warning)))
+       (setf (acpe--unseen conn)
+             (not (get-buffer-window (acpe--output-buffer conn) 'visible)))
        (acpe--prompt-update-mode-line conn)
        (run-hook-with-args 'acpe-finished-hook conn)))))
 
@@ -1514,6 +1520,40 @@ ALLOW-ALWAYS sends allow_always instead of allow_once."
                     (or (cl-position (acpe--output-buffer conn) buffers)
                         most-positive-fixnum)))))
 
+(defun acpe--prompt-buffer-p (buffer)
+  "Return non-nil if BUFFER is a live acpe prompt buffer."
+  (and (buffer-live-p buffer)
+       (provided-mode-derived-p (buffer-local-value 'major-mode buffer)
+                                'acpe-prompt-mode)))
+
+;;;###autoload
+(defun acpe-next-active-buffer ()
+  "Switch to the next session buffer that needs attention.
+Sessions waiting for permission come first, then sessions whose turn
+finished while not displayed, longest waiting first.  If no session
+needs attention, switch back to the most recent non-session buffer."
+  (interactive)
+  (let* ((conns (cl-sort
+                 (cl-remove-if
+                  (lambda (conn)
+                    (or (eq (acpe--output-buffer conn) (current-buffer))
+                        (not (acpe--prompt-buffer-p (acpe--output-buffer conn)))))
+                  acpe--connections)
+                 #'time-less-p :key #'acpe--updated))
+         (conn (or (cl-find-if #'acpe--pending-permissions conns)
+                   (cl-find-if (lambda (conn)
+                                 (and (acpe--unseen conn)
+                                      (zerop (jsonrpc-continuation-count conn))))
+                               conns))))
+    (cond (conn (switch-to-buffer (acpe--output-buffer conn)))
+          ((acpe--prompt-buffer-p (current-buffer))
+           (switch-to-buffer
+            (cl-find-if (lambda (buffer)
+                          (not (or (acpe--prompt-buffer-p buffer)
+                                   (string-prefix-p " " (buffer-name buffer)))))
+                        (buffer-list))))
+          (t (message "No acpe session needs attention")))))
+
 (defun acpe--project-dir (&optional dir)
   "Return the project root of DIR, or DIR itself if not in a project.
 DIR defaults to `default-directory'."
@@ -1680,7 +1720,8 @@ project, see `acpe-dirtrack'."
   "C-c f"   #'acpe-fork
   "C-c r"   #'acpe-rename
   "C-c m"   #'acpe-mode-next
-  "C-c M"   #'acpe-mode-previous)
+  "C-c M"   #'acpe-mode-previous
+  "C-c C-SPC" #'acpe-next-active-buffer)
 
 (define-minor-mode acpe-control-mode
   "Minor mode providing acpe commands in prompt, diff, and plan buffers."
@@ -1704,7 +1745,8 @@ project, see `acpe-dirtrack'."
   "C-c r"      #'acpe-rename
   "TAB"        #'acpe-toggle-detail-at-point
   "C-c m"      #'acpe-mode-next
-  "C-c M"      #'acpe-mode-previous)
+  "C-c M"      #'acpe-mode-previous
+  "C-c C-SPC"  #'acpe-next-active-buffer)
 
 (define-derived-mode acpe-prompt-mode comint-mode "Acpe"
   "Major mode for interacting with an ACP agent."
@@ -1725,6 +1767,12 @@ project, see `acpe-dirtrack'."
             (lambda (input) (not (string-prefix-p "/" (string-trim input))))
             nil t)
   (add-hook 'completion-at-point-functions #'acpe--prompt-command-capf nil t)
+  (add-hook 'window-buffer-change-functions
+            (lambda (window)
+              (when-let* ((conn (buffer-local-value 'acpe--connection
+                                                    (window-buffer window))))
+                (setf (acpe--unseen conn) nil)))
+            nil t)
   ;; Comint requires a live process in the buffer; start a dummy one.
   (unless (comint-check-proc (current-buffer))
     (let ((proc (start-process "acpe-prompt" (current-buffer) nil)))
@@ -2008,6 +2056,8 @@ session and send the prompt, or \\[acpe-capture-kill] to abort."
                       '(compilation-warning       "Perm"))
                      ((> (jsonrpc-continuation-count conn) 0)
                       '(compilation-mode-line-run "Busy"))
+                     ((acpe--unseen conn)
+                      '(success                   "Done"))
                      (t
                       '(compilation-info          "Idle")))))
     (propertize label 'font-lock-face face)))
