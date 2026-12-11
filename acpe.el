@@ -820,6 +820,28 @@ With FINAL, render all of it."
                 (format "\n%s" (acpe--render-markdown (plist-get input :plan))))))
   "Alist mapping tool-call kind to a formatter function (rawInput to string).")
 
+(defun acpe--format-raw-output (output)
+  "Format tool call OUTPUT for display.
+Content blocks are shown by their text, and images by their size
+rather than their data."
+  (if (and (vectorp output)
+           (seq-every-p (lambda (block) (plist-get block :type)) output))
+      (mapconcat
+       (lambda (block)
+         (pcase (plist-get block :type)
+           ("text" (plist-get block :text))
+           ("image"
+            (let ((source (or (plist-get block :source) block)))
+              (format "[%s, %s]"
+                      (or (plist-get source :mimeType)
+                          (plist-get source :media_type)
+                          "image")
+                      (file-size-human-readable
+                       (/ (* (length (plist-get source :data)) 3) 4)))))
+           (_ (prin1-to-string block))))
+       output "\n")
+    (format "%s" output)))
+
 (defun acpe--render-tool-call-line (data &optional expanded)
   "Render tool call DATA to a propertized string;
 If EXPANDED is non-nil details is hidden."
@@ -847,7 +869,7 @@ If EXPANDED is non-nil details is hidden."
                                   acpe-tool-call-kind-formatters nil nil #'equal)))
         (propertize (funcall fmt input) 'font-lock-face 'shadow))
       (when-let* ((output (plist-get data :rawOutput)))
-        (propertize (concat "\n" (format "%s" output))
+        (propertize (concat "\n" (acpe--format-raw-output output))
                     'font-lock-face 'shadow
                     'invisible (unless expanded 'acpe-detail)
                     'acpe-detail t)))
