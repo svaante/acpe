@@ -519,7 +519,8 @@ Values are strings, shown in the header line and session list.  See
          (setf (acpe--usage conn) (cons used size))
          (acpe--prompt-update-mode-line conn)))
       ("session_info_update"
-       (when-let* ((title (plist-get update :title)))
+       (when-let* (((not (acpe--title conn)))
+                   (title (plist-get update :title)))
          (setf (acpe--title conn) title)
          (acpe--prompt-update-mode-line conn)))
       ("notice"
