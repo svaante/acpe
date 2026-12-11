@@ -2014,7 +2014,9 @@ session and send the prompt, or \\[acpe-capture-kill] to abort."
     (when (string-empty-p text)
       (user-error "Empty prompt"))
     (let ((session (save-current-buffer
-                     (save-window-excursion (acpe)))))
+                     (let ((display-buffer-overriding-action
+                            '(display-buffer-no-window (allow-no-window . t))))
+                       (acpe)))))
       (add-to-history 'acpe--capture-history text)
       (acpe/send-input session text)
       (quit-window t)
