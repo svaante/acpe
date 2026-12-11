@@ -195,11 +195,6 @@ For `acpe-permission-hook'."
    (updated
     :accessor acpe--updated :initform nil
     :documentation "Time of last message to or from the agent.")
-   (waiting
-    :accessor acpe--waiting :initform nil
-    :documentation "Time since the session has been waiting on the user, or nil.
-Set when a turn finishes or a permission is requested, cleared when the
-user replies or cancels.  See `acpe--next-error'.")
    (info
     :accessor acpe-info :initform nil
     :documentation "Plist of information gathered about the session.
@@ -264,7 +259,6 @@ Values are strings, shown in the header line and session list.  See
       (setf (acpe--pending-permissions conn)
             (append (acpe--pending-permissions conn)
                     (list (list :id id :method method :deferred result))))
-      (acpe--start-waiting conn)
       (acpe--update-permission-queue-positions conn)
       (cl-return-from jsonrpc-connection-send))
     (when method
@@ -1307,8 +1301,7 @@ into that turn instead."
     (user-error "Connection not initialized"))
   (unless (acpe--session-id conn)
     (user-error "No active session"))
-  (setf (acpe--last-prompt conn) (substring-no-properties text)
-        (acpe--waiting conn) nil)
+  (setf (acpe--last-prompt conn) (substring-no-properties text))
   (let* ((embedded-p
           (eq t (plist-get
                  (plist-get (acpe--capabilities conn) :promptCapabilities)
@@ -1354,9 +1347,6 @@ Fall back to `acpe--session-prompt' if the turn has already ended."
    (lambda (result error)
      (acpe--flush-thought-chunks conn)
      (acpe--flush-message-chunks conn)
-     (if (acpe--cancelling conn)
-         (setf (acpe--waiting conn) nil)
-       (acpe--start-waiting conn))
      (setf (acpe--cancelling conn) nil)
      (acpe--session-save conn)
      (when error
@@ -1531,8 +1521,7 @@ it is inferred.  With a prefix arg, CONN is always prompted for."
                              :method (plist-get item :method)
                              :result '(:outcome (:outcome "cancelled"))))
   (setf (acpe--pending-permissions conn) nil
-        (acpe--cancelling conn) t
-        (acpe--waiting conn) nil)
+        (acpe--cancelling conn) t)
   (jsonrpc-notify conn 'session/cancel
                   `(:sessionId ,(acpe--session-id conn)))
   (acpe--update-permission-queue-positions conn)
@@ -1556,8 +1545,6 @@ ALLOW-ALWAYS sends allow_always instead of allow_once."
                  (not (yes-or-no-p "Always Allow? ")))
         (user-error "Aborting"))
       (setf (acpe--pending-permissions conn) (cdr pending))
-      (unless (cdr pending)
-        (setf (acpe--waiting conn) nil))
       (if chosen
           (progn
             (jsonrpc-connection-send
@@ -1586,49 +1573,47 @@ ALLOW-ALWAYS sends allow_always instead of allow_once."
 
 ;;; Waiting sessions
 
-(defun acpe--start-waiting (conn)
-  "Mark CONN as waiting on the user.
-Like a compilation, make its buffer the `next-error' buffer."
-  (unless (acpe--waiting conn)
-    (setf (acpe--waiting conn) (current-time)))
-  (when (buffer-live-p (acpe--output-buffer conn))
-    (setq next-error-last-buffer (acpe--output-buffer conn))))
-
-(defvar acpe--next-error-position nil
-  "Waiting time of the session last visited by `acpe--next-error'.")
+(defvar acpe--next-error-last nil
+  "Connection of the session last visited by `acpe--next-error'.")
 
 (defun acpe--next-error (n &optional reset)
   "Visit the Nth next session waiting on the user, for `next-error-function'.
-Waiting sessions are visited in the order they started waiting, wrapping
-around, so visiting a session keeps its place until the user replies or
-cancels.  With RESET, start from the first."
-  (let* ((conns (or (cl-sort
-                     (cl-remove-if-not
-                      (lambda (conn)
-                        (and (acpe--waiting conn)
-                             (buffer-live-p (acpe--output-buffer conn))))
-                      acpe--connections)
-                     #'time-less-p :key #'acpe--waiting)
-                    (user-error "No acpe session waiting")))
-         (selected (buffer-local-value 'acpe--connection (window-buffer)))
+A session is waiting if it is idle or a permission is pending.  Sessions
+are visited from the least recently updated, wrapping around, starting
+from the session in the selected window or the one visited last.  With
+RESET, start from the first."
+  (let* ((conns (cl-sort (cl-remove-if-not
+                          (lambda (conn)
+                            (buffer-live-p (acpe--output-buffer conn)))
+                          acpe--connections)
+                         #'time-less-p :key #'acpe--updated))
          (current (unless reset
-                    (or (and selected (acpe--waiting selected))
-                        acpe--next-error-position)))
-         ;; Number of waiting sessions up to and including CURRENT.
-         (after (if current
-                    (cl-count-if-not (lambda (conn)
-                                       (time-less-p current (acpe--waiting conn)))
-                                     conns)
-                  0))
-         ;; Non-nil if CURRENT is still waiting, just before AFTER.
-         (here (and current (cl-find current conns
-                                     :key #'acpe--waiting :test #'equal)))
-         (conn (nth (mod (+ after n (if (or here (> n 0)) -1 0))
-                         (length conns))
-                    conns)))
-    (setq acpe--next-error-position (acpe--waiting conn))
+                    (or (buffer-local-value 'acpe--connection (window-buffer))
+                        acpe--next-error-last)))
+         (pos (or (cl-position current conns) (if (< n 0) 0 -1)))
+         (conn (and
+                conns
+                (cl-loop
+                 with left = (abs n)
+                 for i from (if (zerop n) 0 1) to (* (length conns) (max 1 left))
+                 for conn = (nth (mod (+ pos (if (< n 0) (- i) i))
+                                      (length conns))
+                                 conns)
+                 when (and (memq (acpe/session-status (acpe--output-buffer conn))
+                                 '(idle permission))
+                           (<= (cl-decf left) 0))
+                 return conn))))
+    (unless conn
+      (user-error "No acpe session waiting"))
+    (setq acpe--next-error-last conn)
     (pop-to-buffer (acpe--output-buffer conn)
                    '((display-buffer-reuse-window display-buffer-same-window)))))
+
+(defun acpe--next-error-find-buffer (&rest _)
+  "Return the current buffer, for `next-error-find-buffer-function'.
+This makes `next-error' in a session buffer visit sessions, even after
+another `next-error' buffer such as a grep was used."
+  (current-buffer))
 
 (defun acpe--project-dir (&optional dir)
   "Return the project root of DIR, or DIR itself if not in a project.
@@ -1831,6 +1816,7 @@ project, see `acpe-dirtrack'."
               comint-prompt-regexp (concat "^" (regexp-quote acpe--input-prompt))
               comint-process-echoes nil
               next-error-function #'acpe--next-error
+              next-error-find-buffer-function #'acpe--next-error-find-buffer
               scroll-conservatively 101
               acpe--prompt-overlay-arrow (make-marker)
               imenu-generic-expression
@@ -2146,8 +2132,6 @@ session and send the prompt, or \\[acpe-capture-kill] to abort."
                       '(compilation-warning       "Perm"))
                      ((> (jsonrpc-continuation-count conn) 0)
                       '(compilation-mode-line-run "Busy"))
-                     ((acpe--waiting conn)
-                      '(success                   "Done"))
                      (t
                       '(compilation-info          "Idle")))))
     (propertize label 'font-lock-face face)))
