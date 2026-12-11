@@ -647,6 +647,20 @@ For `acpe-tool-call-functions'."
 
 ;;; Output rendering
 
+(defun acpe--render-html ()
+  "Render the HTML in the current buffer, returning a propertized string."
+  (shr-render-region (point-min) (point-max))
+  (goto-char (point-min))
+  ;; Move 'face properties to 'font-lock-face
+  (while (< (point) (point-max))
+    (let* ((pos (point))
+           (next (or (next-single-property-change pos 'face)
+                     (point-max))))
+      (when-let* ((face (get-text-property pos 'face)))
+        (put-text-property pos next 'font-lock-face face))
+      (goto-char next)))
+  (buffer-string))
+
 (defun acpe--render-markdown (text)
   "Render TEXT as markdown, returning a propertized string."
   (if (not acpe-markdown-command)
@@ -658,18 +672,87 @@ For `acpe-tool-call-functions'."
             (apply #'call-process-region
                    (point-min) (point-max)
                    (car args) t t nil (cdr args)))
-          (shr-render-region (point-min) (point-max))
-          (goto-char (point-min))
-          ;; Move 'face properties to 'font-lock-face
-          (while (< (point) (point-max))
-            (let* ((pos (point))
-                   (next (or (next-single-property-change pos 'face)
-                             (point-max))))
-              (when-let* ((face (get-text-property pos 'face)))
-                (put-text-property pos next 'font-lock-face face))
-              (goto-char next)))
-          (buffer-string))
+          (acpe--render-html))
       (error text))))
+
+(defvar acpe--markdown-queue nil
+  "Markdown waiting for a process, a list of (TEXT . CALLBACK).")
+
+(defvar acpe--markdown-processes 0
+  "Number of running markdown processes.")
+
+(defun acpe--render-markdown-async (text callback)
+  "Render TEXT as markdown and call CALLBACK with the propertized string.
+Processes run in parallel, at most `num-processors' at a time.
+CALLBACK is not called if rendering fails."
+  (setq acpe--markdown-queue
+        (nconc acpe--markdown-queue (list (cons text callback))))
+  (acpe--markdown-run-queue))
+
+(defun acpe--markdown-run-queue ()
+  "Start markdown processes for `acpe--markdown-queue'."
+  (while (and acpe--markdown-queue
+              (< acpe--markdown-processes (num-processors)))
+    (pcase-let ((`(,text . ,callback) (pop acpe--markdown-queue)))
+      (condition-case err
+          (let ((proc
+                 (make-process
+                  :name "acpe-markdown"
+                  :buffer (generate-new-buffer " *acpe-markdown*")
+                  :command (split-string-and-unquote acpe-markdown-command)
+                  :stderr (get-buffer-create " *acpe-markdown stderr*")
+                  :connection-type 'pipe
+                  :noquery t
+                  :coding 'utf-8-unix
+                  :sentinel
+                  (lambda (proc _event)
+                    (unless (process-live-p proc)
+                      (cl-decf acpe--markdown-processes)
+                      (unwind-protect
+                          (when (and (eq (process-status proc) 'exit)
+                                     (eql (process-exit-status proc) 0))
+                            (funcall callback
+                                     (with-current-buffer (process-buffer proc)
+                                       (acpe--render-html))))
+                        (kill-buffer (process-buffer proc))
+                        (acpe--markdown-run-queue)))))))
+            (cl-incf acpe--markdown-processes)
+            (process-send-string proc text)
+            (process-send-eof proc))
+        (error (message "[acpe] Markdown rendering failed: %s"
+                        (error-message-string err)))))))
+
+(defun acpe--render-markdown-region (start end &optional suffix)
+  "Render the markdown between START and END in the current buffer.
+Trailing whitespace is replaced by SUFFIX right away.  The text is
+replaced by its rendering once that is done, unless it has changed,
+taking on the text properties it has at its start by then."
+  (let* ((text (string-trim-right (buffer-substring-no-properties start end)))
+         (props (text-properties-at start))
+         (inhibit-read-only t))
+    (save-excursion
+      (goto-char (+ start (length text)))
+      (delete-region (point) end)
+      (insert (apply #'propertize (or suffix "") props)))
+    (when (and acpe-markdown-command (not (string-empty-p text)))
+      (let ((start (copy-marker start t))
+            (end (copy-marker (+ start (length text)))))
+        (acpe--render-markdown-async
+         text
+         (lambda (rendered)
+           (when-let* ((buffer (marker-buffer start)))
+             (with-current-buffer buffer
+               (when (equal text (buffer-substring-no-properties start end))
+                 (let ((rendered (string-trim-right rendered))
+                       (inhibit-read-only t))
+                   (add-text-properties 0 (length rendered)
+                                        (text-properties-at start) rendered)
+                   (save-excursion
+                     (goto-char start)
+                     (insert rendered)
+                     (delete-region (point) end))))))
+           (set-marker start nil)
+           (set-marker end nil)))))))
 
 (defun acpe--markdown-block-end (start end)
   "Return start of the last top-level markdown block in START..END."
@@ -693,19 +776,11 @@ With FINAL, render all of it."
                   (end (if final
                            acpe--output-end
                          (acpe--markdown-block-end start acpe--output-end)))
-                  (text (buffer-substring-no-properties start end))
-                  ((not (string-blank-p text)))
-                  ;; Render before moving point: shr may restore the
-                  ;; window configuration, which resets point here.
-                  (rendered (propertize (concat (string-trim-right
-                                                 (acpe--render-markdown text))
-                                                (if final "\n" "\n\n"))
-                                        'acpe-message-chunk t))
+                  ((not (string-blank-p
+                         (buffer-substring-no-properties start end))))
                   (inhibit-read-only t))
-        (save-excursion
-          (goto-char start)
-          (insert rendered)
-          (delete-region (point) (+ (point) (length text))))))))
+        (remove-text-properties start end '(acpe-message-raw nil))
+        (acpe--render-markdown-region start end (if final "\n" "\n\n"))))))
 
 (defun acpe--flush-message-chunks (conn)
   "Flush and render pending message chunks for CONN."
@@ -796,7 +871,8 @@ Return the tool call's updated data, or nil if it is not in the buffer."
     (null (get-text-property pos 'invisible))))
 
 (defun acpe--render-thought-line (&optional details expanded-p)
-  "Render a thought summary, with DETAILS with visibility EXPANDED-P."
+  "Render a thought summary, with DETAILS with visibility EXPANDED-P.
+DETAILS is markdown left for `acpe--render-markdown-region'."
   (let* ((in-progress (null details))
          (face (if in-progress
                    'compilation-mode-line-run
@@ -810,7 +886,7 @@ Return the tool call's updated data, or nil if it is not in the buffer."
                               'keymap acpe--toggle-detail-keymap)))
     (propertize
      (concat summary
-             (when-let* ((details (acpe--render-markdown details)))
+             (when details
                (propertize (concat "\n" details)
                            'acpe-detail t
                            'font-lock-face 'shadow
@@ -841,7 +917,9 @@ Return the tool call's updated data, or nil if it is not in the buffer."
                  (inhibit-read-only t))
             (delete-region start acpe--output-end)
             (goto-char start)
-            (insert rendered)))))))
+            (insert rendered)
+            (acpe--render-markdown-region (- (point) (length details))
+                                          (point) "\n")))))))
 
 (defun acpe-toggle-detail-at-point ()
   "Toggle the detail block for the thought or tool call at point."
