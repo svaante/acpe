@@ -1280,6 +1280,9 @@ Spans with acpe-lazy-insert property become resource blocks."
                                       (substring-no-properties text)
                                       'utf-8 t))))))
     (acpe--prompt-update-mode-line conn)
+    (when-let* ((buffer (acpe--output-buffer conn))
+                ((buffer-live-p buffer)))
+      (acpe--smart-scroll-reset buffer))
     (acpe--request
      conn 'session/prompt
      `( :sessionId ,(acpe--session-id conn)
@@ -1868,6 +1871,13 @@ project, see `acpe-dirtrack'."
                     '(acpe-tool-call-id acpe-user-message))))
     (skip-chars-forward "\n" acpe--output-end)
     (point)))
+
+(defun acpe--smart-scroll-reset (buffer)
+  "Forget where windows showing BUFFER were parked by smart scroll."
+  (dolist (window (get-buffer-window-list buffer nil t))
+    (when-let* ((parked (window-parameter window 'acpe--smart-scroll)))
+      (set-marker parked nil)
+      (set-window-parameter window 'acpe--smart-scroll nil))))
 
 (defun acpe-smart-scroll ()
   "Stop following output at the first text after the last tool call.
