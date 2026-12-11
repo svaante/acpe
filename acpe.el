@@ -1703,7 +1703,7 @@ project, see `acpe-dirtrack'."
   "C-c m"      #'acpe-mode-next
   "C-c M"      #'acpe-mode-previous)
 
-(define-derived-mode acpe-prompt-mode comint-mode "ACP"
+(define-derived-mode acpe-prompt-mode comint-mode "Acpe"
   "Major mode for interacting with an ACP agent."
   :interactive nil
   (setq-local comint-prompt-read-only t
@@ -1778,10 +1778,10 @@ project, see `acpe-dirtrack'."
 
 (defun acpe--make-prompt-buffer (conn)
   "Create the prompt buffer for CONN and return it."
-  (let* ((base-name (let ((default-directory (acpe--working-directory conn)))
-                      (if (file-equal-p default-directory acpe-scratch-directory)
+  (let* ((base-name (let ((dir (acpe--working-directory conn)))
+                      (if (file-equal-p dir acpe-scratch-directory)
                           "*acpe scratch*"
-                        (project-prefixed-buffer-name "acpe"))))
+                        (format "*acpe: %s*" (acpe--project-name dir)))))
          (name (if-let* ((existing (get-buffer base-name))
                          (old-conn (buffer-local-value 'acpe--connection existing))
                          ((jsonrpc-running-p old-conn)))
