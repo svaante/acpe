@@ -386,6 +386,9 @@ Values are strings, shown in the header line and session list.  See
 (defvar-local acpe--output-end nil
   "Marker before the input prompt; insertion-type t advances it past inserts.")
 
+(defvar-local acpe--turn-start nil
+  "Marker where output of the last prompt sent from this buffer starts.")
+
 (defvar acpe--prompt-overlay-arrow nil
   "`acpe-prompt-mode' marker for `overlay-arrow-variable-list'.")
 
@@ -1298,7 +1301,9 @@ into that turn instead."
     (acpe--prompt-update-mode-line conn)
     (when-let* ((buffer (acpe--output-buffer conn))
                 ((buffer-live-p buffer)))
-      (acpe--smart-scroll-reset buffer))
+      (acpe--smart-scroll-reset buffer)
+      (with-current-buffer buffer
+        (setq acpe--turn-start (copy-marker acpe--output-end))))
     (if (and (acpe--steering-p conn)
              (> (jsonrpc-continuation-count conn) 0))
         (acpe--steer conn prompt)
@@ -1982,11 +1987,7 @@ project, see `acpe-dirtrack'."
   (save-excursion
     (goto-char
      (apply #'max (point-min)
-            (if (and (markerp comint-last-input-end)
-                     (marker-position comint-last-input-end)
-                     (<= comint-last-input-end acpe--output-end))
-                (marker-position comint-last-input-end)
-              (point-min))
+            (or acpe--turn-start (point-min))
             (mapcar (lambda (prop)
                       (goto-char acpe--output-end)
                       (if-let* ((match (text-property-search-backward
