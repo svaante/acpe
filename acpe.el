@@ -70,14 +70,6 @@ Use it to follow the agent around, or to pick things out of tool calls
 and keep them in `acpe-info'."
   :type 'hook)
 
-(defcustom acpe-dirtrack-functions
-  (list #'acpe--dirtrack-same-repository)
-  "Functions deciding whether `acpe-dirtrack' should follow a directory.
-Each function is called with the connection and the absolute directory
-name, which ends in a slash.  The directory is followed only if all
-functions return non-nil."
-  :type 'hook)
-
 (defcustom acpe-session-store-file
   (locate-user-emacs-file "acpe-sessions.eld")
   "File where acpe stores known session IDs for later resume."
@@ -544,112 +536,6 @@ Values are strings, shown in the header line and session list.  See
        ;; TODO Figure out what to do on plan
        )))
   nil)
-
-
-;;; Tool call functions
-
-(defun acpe--dirtrack-command (command)
-  "Return the absolute directory of the first `cd' in COMMAND, or nil.
-The first `cd' is where the work happens; later ones are usually the
-agent changing back."
-  (when (and (stringp command)
-             (string-match
-              (rx (or bos (any ";&|\n"))
-                  (* space)
-                  (* (+ (any alnum "_")) "=" (* (not space)) (+ space))
-                  "cd" (+ space)
-                  (or (seq ?\" (group (+ (not ?\"))) ?\")
-                      (seq ?' (group (+ (not ?'))) ?')
-                      (group (+ (not (any space ";&|()")))))
-                  (* space) (or (any ";&|\n") eos))
-              command))
-    (let ((dir (or (match-string 1 command)
-                   (match-string 2 command)
-                   (match-string 3 command))))
-      (when (file-name-absolute-p dir)
-        dir))))
-
-;; Like shell.el, try to figure out where the f the agent went
-(defun acpe-dirtrack (conn data)
-  "Make CONN's prompt buffer `default-directory' follow the agent.
-The directory is taken from the first of tool call DATA's locations,
-or else from the first `cd' in its command, so commands like `shell',
-`find-file' and `vc-dir' start where the agent is doing its work, such
-as a worktree.  For `acpe-tool-call-functions'."
-  (when-let* ((buffer (acpe--output-buffer conn))
-              ((buffer-live-p buffer)))
-    (with-current-buffer buffer
-      (when-let* ((dir
-                   (if-let* ((path (plist-get (car (append (plist-get data :locations) nil))
-                                              :path)))
-                       (if (file-directory-p path)
-                           path
-                         (file-name-directory path))
-                     (acpe--dirtrack-command
-                      (plist-get (plist-get data :rawInput) :command))))
-                  (dir (file-name-as-directory (expand-file-name dir)))
-                  ((not (equal dir default-directory)))
-                  ((file-directory-p dir))
-                  ((run-hook-with-args-until-failure 'acpe-dirtrack-functions
-                                                     conn dir)))
-        (setq default-directory dir)))))
-
-(defun acpe--dirtrack-same-repository (conn dir)
-  "Return non-nil if DIR is inside CONN's working directory or repository.
-DIR is in the repository if it shares its git common directory with
-the working directory, as worktrees of the same repository do."
-  (cl-labels ((common-dir (dir)
-                (let ((default-directory dir))
-                  (with-temp-buffer
-                    (when (eql (ignore-errors
-                                 (process-file "git" nil t nil
-                                               "rev-parse" "--git-common-dir"))
-                               0)
-                      (file-name-as-directory
-                       (expand-file-name (string-trim (buffer-string)) dir)))))))
-    (let ((working-dir (acpe--working-directory conn)))
-      (or (file-in-directory-p dir working-dir)
-          (when-let* ((common (common-dir working-dir)))
-            (equal common (common-dir dir)))))))
-
-(defun acpe-prtrack (conn data)
-  "Store the pull request a tool call DATA links to in CONN's info.
-Look for a pull or merge request URL in the output of commands that
-create, check out, view or push to one, and add a button browsing it
-to the :prs string in `acpe-info', most recent first.
-For `acpe-tool-call-functions'."
-  (when-let* ((command (plist-get (plist-get data :rawInput) :command))
-              ((stringp command))
-              ((string-match-p
-                (rx (or (seq "gh" (+ space) "pr" (+ space)
-                             (or "create" "checkout" "view"))
-                        (seq "glab" (+ space) "mr" (+ space)
-                             (or "create" "checkout" "view"))
-                        (seq "git" (+ space) "push"))
-                    word-end)
-                command))
-              (output (plist-get data :rawOutput))
-              (output (format "%s" output))
-              ((string-match
-                (rx "https://" (+ (not (any space "/"))) "/"
-                    (+ (not space))
-                    (or "/pull/" "/-/merge_requests/")
-                    (group (+ digit)) word-end)
-                output)))
-    (let* ((url (match-string 0 output))
-           ;; Unlike `buttonize', text buttons print readably, so they
-           ;; survive the session store.
-           (button (make-text-button (concat "#" (match-string 1 output)) nil
-                                     'action #'browse-url
-                                     'button-data url
-                                     'help-echo url)))
-      (setf (plist-get (acpe-info conn) :prs)
-            (string-join (cons button
-                               (delete button
-                                       (split-string
-                                        (or (plist-get (acpe-info conn) :prs) ""))))
-                         " "))
-      (acpe--prompt-update-mode-line conn))))
 
 
 ;;; Output rendering
@@ -1651,8 +1537,8 @@ DIR defaults to `default-directory'."
 If there is none or it is not running, signal an error, or return nil if
 NOWARN is non-nil.
 A connection matches the project if its working directory is the
-project root, or if its prompt buffer is tracking a directory in the
-project, see `acpe-dirtrack'."
+project root, or if its prompt buffer's `default-directory' is in the
+project."
   (let* ((project-dir (acpe--project-dir))
          (conn
           (or acpe--connection
@@ -2326,6 +2212,7 @@ Return the name of its buffer."
 
 (require 'acpe-list)
 (require 'acpe-org)
+(require 'acpe-track)
 
 ;; Local Variables:
 ;; checkdoc-force-docstrings-flag: nil
