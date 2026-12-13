@@ -11,7 +11,8 @@
 (require 'acpe)
 (require 'ol)
 
-(defun acpe--org-store-link ()
+;;;###autoload
+(defun acpe-org-store-link ()
   "Store an Org link to the current acpe session."
   (when-let* (((derived-mode-p 'acpe-prompt-mode))
               (id (acpe--session-id acpe--connection)))
@@ -20,13 +21,16 @@
                           :description (or (acpe--title acpe--connection)
                                            (acpe--last-prompt acpe--connection)))))
 
-(defun acpe--org-follow-link (id _)
+;;;###autoload
+(defun acpe-org-follow-link (id _)
   "Visit the acpe session ID, loading it if needed."
   (acpe--session-visit id))
 
-(org-link-set-parameters "acpe"
-                         :follow #'acpe--org-follow-link
-                         :store #'acpe--org-store-link)
+;;;###autoload
+(with-eval-after-load 'ol
+  (org-link-set-parameters "acpe"
+                           :follow #'acpe-org-follow-link
+                           :store #'acpe-org-store-link))
 
 (provide 'acpe-org)
 

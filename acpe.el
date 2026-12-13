@@ -62,7 +62,7 @@
   :type '(choice (string :tag "Command") (const :tag "None" nil)))
 
 (defcustom acpe-tool-call-functions
-  (list #'acpe-dirtrack #'acpe-prtrack)
+  '(acpe-dirtrack acpe-prtrack)
   "Functions called for each tool call and tool call update.
 Each function is called with the connection and the tool call's data
 so far, a plist with keys such as :rawInput, :rawOutput and :locations.
@@ -79,7 +79,7 @@ and keep them in `acpe-info'."
   "Working directory used for scratch ACP sessions."
   :type 'directory)
 
-(defcustom acpe-system-prompt #'acpe-interop-system-prompt
+(defcustom acpe-system-prompt 'acpe-interop-system-prompt
   "Text appended to the agent's system prompt.
 A string, a function called with the connection that returns a string,
 or nil for none.  Only sent to agents that support system prompts."
@@ -102,6 +102,10 @@ Called with the connection as argument."
 (defcustom acpe-permission-hook '(acpe-notify-permission)
   "Hook run when the agent requests permission to perform action.
 Called with the connection as argument."
+  :type 'hook)
+
+(defcustom acpe-prompt-mode-hook '(acpe-next-error-setup)
+  "Hook run when entering `acpe-prompt-mode'."
   :type 'hook)
 
 
@@ -1851,15 +1855,6 @@ EXISTING reuses a live connection instead of spawning a new process."
 
 
 (provide 'acpe)
-
-(require 'acpe-capture)
-(require 'acpe-interop)
-(require 'acpe-list)
-(require 'acpe-next-error)
-(require 'acpe-notify)
-(require 'acpe-org)
-(require 'acpe-smart-scroll)
-(require 'acpe-track)
 
 ;; Local Variables:
 ;; checkdoc-force-docstrings-flag: nil

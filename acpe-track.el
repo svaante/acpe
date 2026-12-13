@@ -65,6 +65,7 @@ agent changing back."
         dir))))
 
 ;; Like shell.el, try to figure out where the f the agent went
+;;;###autoload
 (defun acpe-dirtrack (conn data)
   "Make CONN's prompt buffer `default-directory' follow the agent.
 The directory is taken from the first of tool call DATA's locations,
@@ -107,6 +108,7 @@ the working directory, as worktrees of the same repository do."
           (when-let* ((common (common-dir working-dir)))
             (equal common (common-dir dir)))))))
 
+;;;###autoload
 (defun acpe-prtrack (conn data)
   "Store the pull request a tool call DATA links to in CONN's info.
 Look for a pull or merge request URL in the output of commands that

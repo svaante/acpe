@@ -83,7 +83,5 @@ For `acpe-prompt-mode-hook'."
   (setq-local next-error-function #'acpe--next-error
               next-error-find-buffer-function #'acpe--next-error-find-buffer))
 
-(add-hook 'acpe-prompt-mode-hook #'acpe-next-error-setup)
-
 (provide 'acpe-next-error)
 ;;; acpe-next-error.el ends here

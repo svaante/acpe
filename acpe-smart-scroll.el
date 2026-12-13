@@ -79,6 +79,7 @@ WINDOW was parked."
         (set-window-point window anchor)
         t))))
 
+;;;###autoload
 (defun acpe-smart-scroll ()
   "Stop following output at the first text after the last tool call.
 Like `eshell-smart-initialize', windows following the prompt scroll

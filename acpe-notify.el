@@ -43,10 +43,12 @@ Do nothing if CONN's buffer is visible in a focused frame."
              (notifications-notify :title title :body body :app-name "Emacs"))
             (t (message "%s: %s" title body))))))
 
+;;;###autoload
 (defun acpe-notify-finished (conn)
   "Notify that the agent on CONN finished.  For `acpe-finished-hook'."
   (acpe--notify conn "Finished"))
 
+;;;###autoload
 (defun acpe-notify-permission (conn)
   "Notify that the agent on CONN needs permission.
 For `acpe-permission-hook'."

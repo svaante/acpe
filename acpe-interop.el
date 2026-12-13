@@ -35,6 +35,7 @@
      (sort functions #'string<)
      "\n")))
 
+;;;###autoload
 (defun acpe-interop-system-prompt (conn)
   "Return a system prompt for CONN describing emacsclient.
 Extends `acpe-default-system-prompt' with the functions named
@@ -64,6 +65,7 @@ and who you are.  Do not send input to your own session."
   (or (get-buffer buffer-or-name)
       (user-error "No buffer named %s" buffer-or-name)))
 
+;;;###autoload
 (defun acpe/session-status (buffer)
   "Return the status of the agent session in BUFFER.
 One of `idle', `busy' while answering a prompt, `permission' while
@@ -79,6 +81,7 @@ tell the user instead of waiting."
             ((> (jsonrpc-continuation-count conn) 0) 'busy)
             (t 'idle)))))
 
+;;;###autoload
 (defun acpe/buffers ()
   "Return a list of plists describing buffers.
 Each has :name, :mode and :directory.  Agent sessions also have
@@ -97,6 +100,7 @@ Buffers in modes derived from `comint-mode' run shells and REPLs."
                           :title (acpe--title acpe--connection)
                           :status (acpe/session-status buffer)))))))
 
+;;;###autoload
 (defun acpe/buffer-tail (buffer &optional chars)
   "Return the last CHARS characters of BUFFER as plain text.
 CHARS defaults to 4000."
@@ -107,6 +111,7 @@ CHARS defaults to 4000."
        (max (point-min) (- (point-max) (or chars 4000)))
        (point-max)))))
 
+;;;###autoload
 (defun acpe/send-input (buffer input)
   "Send INPUT to a shell, REPL or agent session BUFFER, as if typed.
 Input the user has typed but not sent is kept.  Signal an error if
@@ -129,6 +134,7 @@ BUFFER is an agent session that is not idle."
       (insert draft)
       nil)))
 
+;;;###autoload
 (defun acpe/shell (directory)
   "Start a shell in DIRECTORY without displaying it.
 Return the name of its buffer."
