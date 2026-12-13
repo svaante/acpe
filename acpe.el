@@ -561,7 +561,8 @@ Values are strings, shown in the header line and session list.  See
     (condition-case _
         (with-temp-buffer
           (insert text)
-          (let ((args (split-string-and-unquote acpe-markdown-command)))
+          (let ((args (split-string-and-unquote acpe-markdown-command))
+                (default-directory temporary-file-directory))
             (apply #'call-process-region
                    (point-min) (point-max)
                    (car args) t t nil (cdr args)))
@@ -591,7 +592,7 @@ CALLBACK is called with nil if rendering fails."
                  (stderr (generate-new-buffer " *acpe-markdown stderr*"))
                  (proc nil))
       (condition-case err
-          (progn
+          (let ((default-directory temporary-file-directory))
             (setq proc
                   (make-process
                    :name "acpe-markdown"
