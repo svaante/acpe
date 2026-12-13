@@ -1372,39 +1372,36 @@ resolved at send time."
     (insert " "))
   (insert text))
 
+(defvar acpe-insert-functions nil
+  "Abnormal hook run by `acpe-insert' before inserting into a prompt buffer.
+Each function is called with no arguments in the buffer being
+referenced.  If one returns non-nil, it has inserted the reference
+elsewhere and `acpe-insert' does nothing more.")
+
 ;;;###autoload
 (defun acpe-insert (conn)
   "Insert a reference to the current buffer, or its region, into a prompt.
-The reference goes into the most recent capture buffer, see
-`acpe-capture', or if there is none or CONN is non-nil into CONN's
-prompt buffer.
-Interactively, CONN is nil while there is a capture buffer, otherwise
-it is inferred.  With a prefix arg, CONN is always prompted for."
-  (interactive
-   (list (unless (and (not current-prefix-arg) (acpe--capture-buffer))
-           (acpe--read-connection))))
-  (let* ((capture (unless conn (acpe--capture-buffer)))
-         (conn (or conn (unless capture (acpe--read-connection))))
-         (text (acpe--reference
-                (if capture
-                    (buffer-local-value 'default-directory capture)
-                  (acpe--working-directory conn)))))
-    ;; Call directly, setting the variable `deactivate-mark' would
-    ;; deactivate the mark in the prompt buffer, not this one.
-    (deactivate-mark)
-    (if capture
-        (progn
-          (pop-to-buffer capture)
-          (acpe--insert-reference text))
-      (let ((buffer (acpe--output-buffer conn)))
-        (unless (buffer-live-p buffer)
-          (kill-new text)
-          (user-error "No active prompt buffer - reference killed"))
-        (pop-to-buffer buffer)
-        (unless (and comint-last-prompt
-                     (>= (point) (cdr comint-last-prompt)))
-          (goto-char (point-max)))
-        (acpe--insert-reference text)))))
+Unless CONN is non-nil, `acpe-insert-functions' may insert the
+reference elsewhere, otherwise it goes into CONN's prompt buffer.
+Interactively, CONN is prompted for with a prefix arg, otherwise it is
+inferred."
+  (interactive (list (when current-prefix-arg (acpe--read-connection))))
+  (unless (and (not conn)
+               (run-hook-with-args-until-success 'acpe-insert-functions))
+    (let* ((conn (or conn (acpe--read-connection)))
+           (text (acpe--reference (acpe--working-directory conn)))
+           (buffer (acpe--output-buffer conn)))
+      ;; Call directly, setting the variable `deactivate-mark' would
+      ;; deactivate the mark in the prompt buffer, not this one.
+      (deactivate-mark)
+      (unless (buffer-live-p buffer)
+        (kill-new text)
+        (user-error "No active prompt buffer - reference killed"))
+      (pop-to-buffer buffer)
+      (unless (and comint-last-prompt
+                   (>= (point) (cdr comint-last-prompt)))
+        (goto-char (point-max)))
+      (acpe--insert-reference text))))
 
 (defvar acpe-control-mode)              ; defined later; forward declaration
 
@@ -1805,94 +1802,6 @@ project."
       (acpe--prompt-update-mode-line conn))))
 
 
-;;; Capture
-
-(defvar-keymap acpe-capture-mode-map
-  :doc "Keymap for `acpe-capture-mode'."
-  "C-c C-c" #'acpe-capture-finalize
-  "C-c C-k" #'acpe-capture-kill
-  "M-p"     #'acpe-capture-previous-input
-  "M-n"     #'acpe-capture-next-input)
-
-(define-derived-mode acpe-capture-mode text-mode "Acpe Capture"
-  "Major mode for writing the first prompt of a session, see `acpe-capture'."
-  :interactive nil
-  (setq-local header-line-format
-              (substitute-command-keys
-               "Capture prompt for a new session, finish \
-`\\[acpe-capture-finalize]', abort `\\[acpe-capture-kill]'")))
-
-(defvar acpe--capture-history nil
-  "Prompts sent from capture buffers, most recent first.")
-
-(defvar-local acpe--capture-history-index nil
-  "Position in `acpe--capture-history', see `acpe-capture-previous-input'.")
-
-(defun acpe--capture-buffer ()
-  "Return the most recently selected capture buffer, or nil."
-  (cl-find-if (lambda (buffer)
-                (eq (buffer-local-value 'major-mode buffer) 'acpe-capture-mode))
-              (buffer-list)))
-
-;;;###autoload
-(defun acpe-capture ()
-  "Write the first prompt of a new session in a capture buffer.
-The session is started in the current project when the prompt is sent.
-With an active region, start with a reference to it.  While the buffer
-is live, `acpe-insert' adds references to it.
-\\<acpe-capture-mode-map>Type \\[acpe-capture-finalize] to start the \
-session and send the prompt, or \\[acpe-capture-kill] to abort."
-  (interactive)
-  (let* ((default-directory (acpe--project-dir))
-         (text (when (use-region-p)
-                 (prog1 (acpe--reference default-directory)
-                   (deactivate-mark))))
-         (buffer (get-buffer-create
-                  (format "*acpe capture: %s*" (acpe--project-name)))))
-    (with-current-buffer buffer
-      (unless (derived-mode-p 'acpe-capture-mode)
-        (acpe-capture-mode)))
-    (pop-to-buffer buffer)
-    (when text
-      (acpe--insert-reference text))))
-
-(defun acpe-capture-finalize ()
-  "Start a new session and send the capture text as its first prompt."
-  (interactive nil acpe-capture-mode)
-  (let ((text (string-trim (buffer-string))))
-    (when (string-empty-p text)
-      (user-error "Empty prompt"))
-    (let ((session (save-current-buffer
-                     (let ((display-buffer-overriding-action
-                            '(display-buffer-no-window (allow-no-window . t))))
-                       (acpe)))))
-      (add-to-history 'acpe--capture-history text)
-      (acpe/send-input session text)
-      (quit-window t)
-      (message "Prompt sent to %s" (buffer-name session)))))
-
-(defun acpe-capture-kill ()
-  "Abort the capture and kill its buffer."
-  (interactive nil acpe-capture-mode)
-  (quit-window t))
-
-(defun acpe-capture-previous-input (arg)
-  "Replace the capture text with the ARGth previously captured prompt."
-  (interactive "p" acpe-capture-mode)
-  (unless acpe--capture-history
-    (user-error "No capture history"))
-  (setq acpe--capture-history-index
-        (max 0 (min (1- (length acpe--capture-history))
-                    (+ (or acpe--capture-history-index -1) arg))))
-  (let ((inhibit-read-only t))
-    (erase-buffer))
-  (insert (nth acpe--capture-history-index acpe--capture-history)))
-
-(defun acpe-capture-next-input (arg)
-  "Replace the capture text with the ARGth next captured prompt."
-  (interactive "p" acpe-capture-mode)
-  (acpe-capture-previous-input (- arg)))
-
 ;;; Entry point
 
 ;;;###autoload
@@ -2085,6 +1994,7 @@ Return the name of its buffer."
 
 (provide 'acpe)
 
+(require 'acpe-capture)
 (require 'acpe-list)
 (require 'acpe-next-error)
 (require 'acpe-org)
