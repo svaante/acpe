@@ -1279,9 +1279,9 @@ either."
         (setq header-line-format
               '("" header-line-indent
                 (:eval (string-replace
-                        "%" "%%" (acpe--list-first-line
-                                  (and acpe--connection
-                                       (acpe--title acpe--connection)))))
+                        "%" "%%" (or (and acpe--connection
+                                          (acpe--title acpe--connection))
+                                     "")))
                 (:eval (and acpe--connection
                             (acpe-info acpe--connection)
                             (concat " " (string-replace
@@ -1430,12 +1430,7 @@ Return the new session buffer."
 (defun acpe-rename (conn title)
   "Set CONN's session title to TITLE."
   (interactive
-   (let ((conn (if (derived-mode-p 'acpe-list-mode)
-                   (let ((id (tabulated-list-get-id)))
-                     (unless (cl-typep id 'acpe-connection)
-                       (user-error "No live session at point"))
-                     id)
-                 (acpe--live-connection))))
+   (let ((conn (acpe--live-connection)))
      (list conn (read-string "Session title: " (acpe--title conn)))))
   (when (string-empty-p title)
     (user-error "Empty title"))
@@ -2137,148 +2132,6 @@ session and send the prompt, or \\[acpe-capture-kill] to abort."
   (interactive "p" acpe-capture-mode)
   (acpe-capture-previous-input (- arg)))
 
-
-;;; List
-
-(defun acpe--list-status (conn)
-  "Return a propertized status string for CONN."
-  (pcase-let ((`(,face ,label)
-               (cond ((not (acpe--initialized-p conn))
-                      '(shadow                    "Init"))
-                     ((acpe--cancelling conn)
-                      '(shadow                    "Stop"))
-                     ((acpe--pending-permissions conn)
-                      '(compilation-warning       "Perm"))
-                     ((> (jsonrpc-continuation-count conn) 0)
-                      '(compilation-mode-line-run "Busy"))
-                     (t
-                      '(compilation-info          "Idle")))))
-    (propertize label 'font-lock-face face)))
-
-(defvar acpe-list-max-entries 50)
-
-(defvar-local acpe-list--show-inactive nil
-  "Non-nil means also list stored sessions without a live connection.")
-
-(defun acpe--list-entries ()
-  "Return `tabulated-list-entries' for all live connections.
-With `acpe-list--show-inactive', also include stored sessions.  The ID
-of an entry is either a connection or a session store record."
-  (append
-   (mapcar
-    (lambda (conn)
-      (list conn
-            (vector
-             (acpe--list-status conn)
-             (format-seconds "%Y, %D, %H, %M, %z%S ago"
-                             (float-time (time-since (acpe--updated conn))))
-             (if-let* ((dir (acpe--working-directory conn)))
-                 (file-name-nondirectory (directory-file-name dir))
-               "")
-             (acpe--list-first-line (or (acpe--title conn)
-                                        (acpe--last-prompt conn)))
-             (string-join (map-values (acpe-info conn)) " "))))
-    acpe--connections)
-   (when acpe-list--show-inactive
-     (cl-loop
-      with live = (mapcar #'acpe--session-id acpe--connections)
-      for record in (take acpe-list-max-entries (acpe--session-store-read))
-      for title = (plist-get record :firstPrompt)
-      for prompt = (plist-get record :lastPrompt)
-      unless (member (plist-get record :sessionId) live)
-      collect
-      (list record
-            (vector
-             (propertize "Off" 'font-lock-face 'shadow)
-             (format-seconds "%Y, %D, %H, %M, %z%S ago"
-                             (float-time (time-since (plist-get record :updatedAt))))
-             (file-name-nondirectory
-              (directory-file-name (plist-get record :workingDirectory)))
-             (acpe--list-first-line (or title prompt))
-             (string-join (map-values (plist-get record :info)) " ")))))))
-
-(defun acpe--list-first-line (text)
-  "Return the first non-empty line of TEXT, or the empty string."
-  (if (stringp text)
-      (or (car (string-lines (substring-no-properties text) t)) "")
-    ""))
-
-(defun acpe--list-updated (id)
-  "Return the last update time of list entry ID."
-  (if (cl-typep id 'acpe-connection)
-      (acpe--updated id)
-    (plist-get id :updatedAt)))
-
-(defun acpe--list-updated-less-p (a b)
-  "Return non-nil if entry A was updated more recently than entry B."
-  (time-less-p (acpe--list-updated (car b)) (acpe--list-updated (car a))))
-
-(defvar-keymap acpe-list-mode-map
-  :doc "Keymap for `acpe-list-mode'."
-  :parent tabulated-list-mode-map
-  "RET"     #'acpe-list-visit-buffer
-  "C-c C-c" #'acpe-list-accept
-  "C-c C-k" #'acpe-list-cancel
-  "C-c r"   #'acpe-rename)
-
-(define-derived-mode acpe-list-mode tabulated-list-mode "Acpe Menu"
-  "Major mode listing acpe sessions.
-\\{acpe-list-mode-map}"
-  (setq tabulated-list-format
-        [("Status"    6 t)
-         ("Updated"   15 acpe--list-updated-less-p)
-         ("Directory" 25 t)
-         ("Title"     50 t)
-         ("Info"      0 t)])
-  (setq tabulated-list-entries #'acpe--list-entries)
-  (setq tabulated-list-sort-key '("Updated"))
-  (setq-local quit-window-kill-buffer t)
-  (tabulated-list-init-header))
-
-(defun acpe-list-visit-buffer (&optional single)
-  "Visit the session buffer at point.
-If optional argument SINGLE is non-nil, then also ensure there is only
-one window."
-  (interactive "P")
-  (when-let* ((id (tabulated-list-get-id)))
-    (if (cl-typep id 'acpe-connection)
-        (switch-to-buffer (acpe--output-buffer id))
-      (acpe--session-visit (plist-get id :sessionId)))
-    (when single
-      (delete-other-windows))))
-
-(defun acpe-list-accept ()
-  "Accept the oldest pending permission for the session at point."
-  (interactive)
-  (when-let* ((conn (tabulated-list-get-id))
-              ((cl-typep conn 'acpe-connection)))
-    (acpe-accept conn)
-    (revert-buffer)))
-
-(defun acpe-list-cancel ()
-  "Cancel the current turn for the session at point."
-  (interactive)
-  (when-let* ((conn (tabulated-list-get-id))
-              ((cl-typep conn 'acpe-connection)))
-    (acpe-cancel conn)
-    (revert-buffer)))
-
-;;;###autoload
-(defun acpe-list (&optional show-inactive other-window-p)
-  "Display a list of all active acpe sessions.
-With prefix argument SHOW-INACTIVE, also list stored sessions without a
-live connection, across all directories.
-OTHER-WINDOW-P says to use another window."
-  (interactive "P")
-  (with-current-buffer (get-buffer-create "*acpe list*")
-    (unless (derived-mode-p 'acpe-list-mode)
-      (acpe-list-mode))
-    (setq acpe-list--show-inactive show-inactive)
-    (revert-buffer)
-    (if other-window-p
-        (pop-to-buffer (current-buffer) t)
-      (switch-to-buffer (current-buffer)))))
-
 ;;; Entry point
 
 ;;;###autoload
@@ -2471,6 +2324,7 @@ Return the name of its buffer."
 
 (provide 'acpe)
 
+(require 'acpe-list)
 (require 'acpe-org)
 
 ;; Local Variables:
