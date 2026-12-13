@@ -1219,7 +1219,6 @@ into that turn instead."
     (acpe--prompt-update-mode-line conn)
     (when-let* ((buffer (acpe--output-buffer conn))
                 ((buffer-live-p buffer)))
-      (acpe--smart-scroll-reset buffer)
       (with-current-buffer buffer
         (setq acpe--turn-start (copy-marker acpe--output-end))))
     (if (and (acpe--steering-p conn)
@@ -1806,83 +1805,6 @@ project."
       (acpe--prompt-update-mode-line conn))))
 
 
-;;; Smart scroll
-
-(defun acpe--smart-scroll-anchor ()
-  "Return the start of output after the last tool call or user input."
-  (save-excursion
-    (goto-char
-     (apply #'max (point-min)
-            (or acpe--turn-start (point-min))
-            (mapcar (lambda (prop)
-                      (goto-char acpe--output-end)
-                      (if-let* ((match (text-property-search-backward
-                                        prop nil (lambda (_ v) v))))
-                          (prop-match-end match)
-                        (point-min)))
-                    '(acpe-tool-call-id acpe-user-message))))
-    (skip-chars-forward "\n" acpe--output-end)
-    (point)))
-
-(defvar-local acpe--smart-scroll-parked nil
-  "Marker where smart scroll last left windows, or nil.")
-
-(defun acpe--smart-scroll-reset (buffer)
-  "Forget where windows showing BUFFER were parked by smart scroll."
-  (with-current-buffer buffer
-    (when acpe--smart-scroll-parked
-      (set-marker acpe--smart-scroll-parked nil)
-      (setq acpe--smart-scroll-parked nil))))
-
-(defun acpe--smart-scroll-window (window anchor parked)
-  "Scroll WINDOW to follow output or park it at ANCHOR.
-PARKED is where WINDOW was last parked, or nil.  Return non-nil if
-WINDOW was parked."
-  (when (or (>= (window-point window) acpe--output-end)
-            (eql (window-point window) parked))
-    (let ((height (window-body-height window t)))
-      (if (<= (cdr (window-text-pixel-size window anchor (point-max)
-                                           nil (1+ height)))
-              height)
-          (progn
-            (when parked
-              (set-window-point window (point-max)))
-            nil)
-        (set-window-start window anchor)
-        (set-window-point window anchor)
-        t))))
-
-(defun acpe-smart-scroll ()
-  "Stop following output at the first text after the last tool call.
-Like `eshell-smart-initialize', windows following the prompt scroll
-along with output until that text reaches the top of the window,
-then point is left there.  Typing jumps back to the prompt, see
-`comint-scroll-to-bottom-on-input'.  If no window shows the buffer,
-it is shown in a temporary one, so point is left there when it is
-displayed.  For `acpe-output-hook'."
-  (when-let* ((acpe--output-end)
-              (anchor (acpe--smart-scroll-anchor)))
-    (let* ((parked (and acpe--smart-scroll-parked
-                        (marker-position acpe--smart-scroll-parked)))
-           (windows (get-buffer-window-list nil nil t))
-           (parked-p
-            (if windows
-                (let (parked-p)
-                  (dolist (window windows parked-p)
-                    (when (acpe--smart-scroll-window window anchor parked)
-                      (setq parked-p t))))
-              (save-window-excursion
-                (let ((window (frame-first-window)))
-                  (set-window-dedicated-p window nil)
-                  (set-window-buffer window (current-buffer))
-                  ;; Selected, so moving its point moves the buffer's
-                  (with-selected-window window
-                    (acpe--smart-scroll-window window anchor parked)))))))
-      (acpe--smart-scroll-reset (current-buffer))
-      (when parked-p
-        (setq acpe--smart-scroll-parked (copy-marker anchor))))))
-
-
 ;;; Capture
 
 (defvar-keymap acpe-capture-mode-map
@@ -2166,6 +2088,7 @@ Return the name of its buffer."
 (require 'acpe-list)
 (require 'acpe-next-error)
 (require 'acpe-org)
+(require 'acpe-smart-scroll)
 (require 'acpe-track)
 
 ;; Local Variables:
