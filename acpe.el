@@ -1024,9 +1024,9 @@ client.  The user reads your replies in an Emacs buffer.")
   (when-let* (((plist-member (plist-get (acpe--capabilities conn)
                                         :sessionCapabilities)
                              :systemPrompt))
-              (text (if (functionp acpe-system-prompt)
-                        (funcall acpe-system-prompt conn)
-                      acpe-system-prompt))
+              (text (if (stringp acpe-system-prompt)
+                        acpe-system-prompt
+                      (funcall acpe-system-prompt conn)))
               ((not (string-empty-p text))))
     `(:systemPrompt ( :mode "append"
                       :content [(:type "text" :text ,text)]))))
