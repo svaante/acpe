@@ -1470,51 +1470,6 @@ ALLOW-ALWAYS sends allow_always instead of allow_once."
                     (or (cl-position (acpe--output-buffer conn) buffers)
                         most-positive-fixnum)))))
 
-;;; Waiting sessions
-
-(defvar acpe--next-error-last nil
-  "Connection of the session last visited by `acpe--next-error'.")
-
-(defun acpe--next-error (n &optional reset)
-  "Visit the Nth next session waiting on the user, for `next-error-function'.
-A session is waiting if it is idle or a permission is pending.  Sessions
-are visited from the most recently updated, wrapping around, starting
-from the session in the selected window or the one visited last.  With
-RESET, start from the first."
-  (let* ((conns (cl-sort (cl-remove-if-not
-                          (lambda (conn)
-                            (buffer-live-p (acpe--output-buffer conn)))
-                          (copy-sequence acpe--connections))
-                         (lambda (a b) (time-less-p b a))
-                         :key #'acpe--updated))
-         (current (unless reset
-                    (or (buffer-local-value 'acpe--connection (window-buffer))
-                        acpe--next-error-last)))
-         (pos (or (cl-position current conns) (if (< n 0) 0 -1)))
-         (conn (and
-                conns
-                (cl-loop
-                 with left = (abs n)
-                 for i from (if (zerop n) 0 1) to (* (length conns) (max 1 left))
-                 for conn = (nth (mod (+ pos (if (< n 0) (- i) i))
-                                      (length conns))
-                                 conns)
-                 when (and (memq (acpe/session-status (acpe--output-buffer conn))
-                                 '(idle permission))
-                           (<= (cl-decf left) 0))
-                 return conn))))
-    (unless conn
-      (user-error "No acpe session waiting"))
-    (setq acpe--next-error-last conn)
-    (pop-to-buffer (acpe--output-buffer conn)
-                   '((display-buffer-reuse-window display-buffer-same-window)))))
-
-(defun acpe--next-error-find-buffer (&rest _)
-  "Return the current buffer, for `next-error-find-buffer-function'.
-This makes `next-error' in a session buffer visit sessions, even after
-another `next-error' buffer such as a grep was used."
-  (current-buffer))
-
 (defun acpe--project-dir (&optional dir)
   "Return the project root of DIR, or DIR itself if not in a project.
 DIR defaults to `default-directory'."
@@ -1715,8 +1670,6 @@ project."
               comint-input-sender #'acpe--prompt-input-sender
               comint-prompt-regexp (concat "^" (regexp-quote acpe--input-prompt))
               comint-process-echoes nil
-              next-error-function #'acpe--next-error
-              next-error-find-buffer-function #'acpe--next-error-find-buffer
               scroll-conservatively 101
               acpe--prompt-overlay-arrow (make-marker)
               imenu-generic-expression
@@ -2211,6 +2164,7 @@ Return the name of its buffer."
 (provide 'acpe)
 
 (require 'acpe-list)
+(require 'acpe-next-error)
 (require 'acpe-org)
 (require 'acpe-track)
 
