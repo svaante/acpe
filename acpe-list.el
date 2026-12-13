@@ -170,6 +170,11 @@ OTHER-WINDOW-P says to use another window."
         (pop-to-buffer (current-buffer) t)
       (switch-to-buffer (current-buffer)))))
 
+(declare-function evil-make-overriding-map "ext:evil-core")
+
+(with-eval-after-load 'evil
+  (evil-make-overriding-map acpe-list-mode-map))
+
 (provide 'acpe-list)
 
 ;;; acpe-list.el ends here

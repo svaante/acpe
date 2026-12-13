@@ -133,5 +133,10 @@ session and send the prompt, or \\[acpe-capture-kill] to abort."
   (interactive "p" acpe-capture-mode)
   (acpe-capture-previous-input (- arg)))
 
+(declare-function evil-set-initial-state "ext:evil-core")
+
+(with-eval-after-load 'evil
+  (evil-set-initial-state 'acpe-capture-mode 'insert))
+
 (provide 'acpe-capture)
 ;;; acpe-capture.el ends here
