@@ -105,33 +105,6 @@ Called with the connection as argument."
   :type 'hook)
 
 
-;;; Notifications
-
-(declare-function notifications-notify "notifications")
-
-(defun acpe--notify (conn body)
-  "Show desktop notification BODY for CONN.
-Do nothing if CONN's buffer is visible in a focused frame."
-  (unless (when-let* ((buffer (acpe--output-buffer conn))
-                      (window (get-buffer-window buffer 'visible)))
-            (frame-focus-state (window-frame window)))
-    (let ((title (format "acpe: %s" (or (acpe--title conn)
-                                        (acpe--agent-name conn)))))
-      (cond ((featurep 'dbusbind)
-             (require 'notifications)
-             (notifications-notify :title title :body body :app-name "Emacs"))
-            (t (message "%s: %s" title body))))))
-
-(defun acpe-notify-finished (conn)
-  "Notify that the agent on CONN finished.  For `acpe-finished-hook'."
-  (acpe--notify conn "Finished"))
-
-(defun acpe-notify-permission (conn)
-  "Notify that the agent on CONN needs permission.
-For `acpe-permission-hook'."
-  (acpe--notify conn "Permission requested"))
-
-
 ;;; Connection
 
 (defvar acpe--connections nil
@@ -1883,6 +1856,7 @@ EXISTING reuses a live connection instead of spawning a new process."
 (require 'acpe-interop)
 (require 'acpe-list)
 (require 'acpe-next-error)
+(require 'acpe-notify)
 (require 'acpe-org)
 (require 'acpe-smart-scroll)
 (require 'acpe-track)
