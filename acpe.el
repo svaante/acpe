@@ -691,7 +691,7 @@ For `acpe-tool-call-functions'."
 (defun acpe--render-markdown-async (text callback)
   "Render TEXT as markdown and call CALLBACK with the propertized string.
 Processes run in parallel, at most `num-processors' at a time.
-CALLBACK is not called if rendering fails."
+CALLBACK is called with nil if rendering fails."
   (setq acpe--markdown-queue
         (nconc acpe--markdown-queue (list (cons text callback))))
   (acpe--markdown-run-queue))
@@ -700,34 +700,51 @@ CALLBACK is not called if rendering fails."
   "Start markdown processes for `acpe--markdown-queue'."
   (while (and acpe--markdown-queue
               (< acpe--markdown-processes (num-processors)))
-    (pcase-let ((`(,text . ,callback) (pop acpe--markdown-queue)))
+    (pcase-let* ((`(,text . ,callback) (pop acpe--markdown-queue))
+                 (buffer (generate-new-buffer " *acpe-markdown*"))
+                 (stderr (generate-new-buffer " *acpe-markdown stderr*"))
+                 (proc nil))
       (condition-case err
-          (let ((proc
-                 (make-process
-                  :name "acpe-markdown"
-                  :buffer (generate-new-buffer " *acpe-markdown*")
-                  :command (split-string-and-unquote acpe-markdown-command)
-                  :stderr (get-buffer-create " *acpe-markdown stderr*")
-                  :connection-type 'pipe
-                  :noquery t
-                  :coding 'utf-8-unix
-                  :sentinel
-                  (lambda (proc _event)
-                    (unless (process-live-p proc)
-                      (cl-decf acpe--markdown-processes)
-                      (unwind-protect
-                          (when (and (eq (process-status proc) 'exit)
+          (progn
+            (setq proc
+                  (make-process
+                   :name "acpe-markdown"
+                   :buffer buffer
+                   :command (split-string-and-unquote acpe-markdown-command)
+                   :stderr stderr
+                   :connection-type 'pipe
+                   :noquery t
+                   :coding 'utf-8-unix
+                   :sentinel
+                   (lambda (proc _event)
+                     (unless (process-live-p proc)
+                       (cl-decf acpe--markdown-processes)
+                       (unwind-protect
+                           (funcall
+                            callback
+                            (if (and (eq (process-status proc) 'exit)
                                      (eql (process-exit-status proc) 0))
-                            (funcall callback
-                                     (with-current-buffer (process-buffer proc)
-                                       (acpe--render-html))))
-                        (kill-buffer (process-buffer proc))
-                        (acpe--markdown-run-queue)))))))
+                                (with-current-buffer buffer
+                                  (acpe--render-html))
+                              (message "[acpe] Markdown rendering failed: %s"
+                                       (with-current-buffer stderr
+                                         (string-trim (buffer-string))))
+                              nil))
+                         (kill-buffer buffer)
+                         (kill-buffer stderr)
+                         (acpe--markdown-run-queue))))))
             (cl-incf acpe--markdown-processes)
             (process-send-string proc text)
             (process-send-eof proc))
-        (error (message "[acpe] Markdown rendering failed: %s"
-                        (error-message-string err)))))))
+        (error
+         (message "[acpe] Markdown rendering failed: %s"
+                  (error-message-string err))
+         (if proc
+             ;; The sentinel cleans up
+             (delete-process proc)
+           (kill-buffer buffer)
+           (kill-buffer stderr)
+           (funcall callback nil)))))))
 
 (defun acpe--render-markdown-region (start end &optional suffix)
   "Render the markdown between START and END in the current buffer.
@@ -747,7 +764,8 @@ taking on the text properties it has at its start by then."
         (acpe--render-markdown-async
          text
          (lambda (rendered)
-           (when-let* ((buffer (marker-buffer start)))
+           (when-let* ((rendered)
+                       (buffer (marker-buffer start)))
              (with-current-buffer buffer
                (when (equal text (buffer-substring-no-properties start end))
                  (let ((rendered (string-trim-right rendered))
