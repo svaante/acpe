@@ -1579,14 +1579,15 @@ ALLOW-ALWAYS sends allow_always instead of allow_once."
 (defun acpe--next-error (n &optional reset)
   "Visit the Nth next session waiting on the user, for `next-error-function'.
 A session is waiting if it is idle or a permission is pending.  Sessions
-are visited from the least recently updated, wrapping around, starting
+are visited from the most recently updated, wrapping around, starting
 from the session in the selected window or the one visited last.  With
 RESET, start from the first."
   (let* ((conns (cl-sort (cl-remove-if-not
                           (lambda (conn)
                             (buffer-live-p (acpe--output-buffer conn)))
                           acpe--connections)
-                         #'time-less-p :key #'acpe--updated))
+                         (lambda (a b) (time-less-p b a))
+                         :key #'acpe--updated))
          (current (unless reset
                     (or (buffer-local-value 'acpe--connection (window-buffer))
                         acpe--next-error-last)))
