@@ -2469,30 +2469,9 @@ Return the name of its buffer."
     (save-window-excursion
       (buffer-name (shell (generate-new-buffer-name "*shell*"))))))
 
-;;; Org links
-
-(declare-function org-link-store-props "ol" (&rest plist))
-(declare-function org-link-set-parameters "ol" (type &rest parameters))
-
-(defun acpe--org-store-link ()
-  "Store an Org link to the current acpe session."
-  (when-let* (((derived-mode-p 'acpe-prompt-mode))
-              (id (acpe--session-id acpe--connection)))
-    (org-link-store-props :type "acpe"
-                          :link (concat "acpe:" id)
-                          :description (or (acpe--title acpe--connection)
-                                           (acpe--last-prompt acpe--connection)))))
-
-(defun acpe--org-follow-link (id _)
-  "Visit the acpe session ID, loading it if needed."
-  (acpe--session-visit id))
-
-(with-eval-after-load 'ol
-  (org-link-set-parameters "acpe"
-                           :follow #'acpe--org-follow-link
-                           :store #'acpe--org-store-link))
-
 (provide 'acpe)
+
+(require 'acpe-org)
 
 ;; Local Variables:
 ;; checkdoc-force-docstrings-flag: nil
