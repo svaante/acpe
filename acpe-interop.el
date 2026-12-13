@@ -56,6 +56,31 @@ Your session is connection %S.  Tell other agents you are an agent, \
 and who you are.  Do not send input to your own session."
              (acpe--interop-functions) (jsonrpc-name conn)))))
 
+(defun acpe--interop-buffer-capf ()
+  "Complete buffer names in the prompt input line.
+Lets the user name buffers for the agent to work with through
+emacsclient.  Words starting with / are left to slash command and
+file name completion."
+  (when-let* ((prompt-end (cdr comint-last-prompt))
+              ((>= (point) prompt-end))
+              (start (save-excursion
+                       (skip-chars-backward "^ \t\n" prompt-end)
+                       (point)))
+              ((not (eq (char-after start) ?/))))
+    (list start (point) #'internal-complete-buffer
+          :exclusive 'no
+          :annotation-function
+          (lambda (name)
+            (when-let* ((buffer (get-buffer name)))
+              (format " %s" (buffer-local-value 'major-mode buffer)))))))
+
+;;;###autoload
+(defun acpe-interop-setup ()
+  "Complete buffer names in the current session buffer.
+For `acpe-prompt-mode-hook'."
+  (add-hook 'completion-at-point-functions
+            #'acpe--interop-buffer-capf nil t))
+
 ;; Functions named acpe/NAME are described to agents in the system
 ;; prompt, see `acpe-interop-system-prompt'.  Agents call them
 ;; through emacsclient, so their docstrings are written for agents.
