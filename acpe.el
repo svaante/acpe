@@ -1603,7 +1603,7 @@ RESET, start from the first."
   (let* ((conns (cl-sort (cl-remove-if-not
                           (lambda (conn)
                             (buffer-live-p (acpe--output-buffer conn)))
-                          acpe--connections)
+                          (copy-sequence acpe--connections))
                          (lambda (a b) (time-less-p b a))
                          :key #'acpe--updated))
          (current (unless reset
