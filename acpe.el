@@ -171,6 +171,12 @@ Values are strings, shown in the header line and session list.  See
 `acpe-tool-call-functions'."))
   :documentation "ACP connection to a coding agent.")
 
+(defun acpe--waiting-p (conn)
+  "Return non-nil if CONN is idle or waiting for a permission."
+  (and (jsonrpc-running-p conn)
+       (or (acpe--pending-permissions conn)
+           (zerop (jsonrpc-continuation-count conn)))))
+
 
 ;;; Transport
 
@@ -362,7 +368,7 @@ Values are strings, shown in the header line and session list.  See
   (when-let* ((buffer (acpe--output-buffer conn))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
-      (force-mode-line-update) ; put or remove ? from mode-line
+      (force-mode-line-update t) ; put or remove ? from mode-lines
       (if-let* ((first (car (acpe--pending-permissions conn))))
           (when-let* ((id (plist-get (plist-get first :deferred) :toolCallId)))
             ;; Find our tool call line
@@ -1098,7 +1104,7 @@ history into it before responding."
   (acpe--prompt-update-mode-line conn))
 
 (defun acpe--prompt-update-mode-line (conn)
-  "Force mode-line update in CONN's prompt buffer.
+  "Force mode-line update in all buffers, after a change to CONN.
 Also show CONN's title and info in the header line, once it has
 either."
   (when-let* ((buffer (acpe--output-buffer conn))
@@ -1119,7 +1125,8 @@ either."
                                          "%" "%%" (string-join
                                                    (map-values (acpe-info acpe--connection))
                                                    " "))))))))
-      (force-mode-line-update))))
+      ;; All, for mode lines counting waiting sessions
+      (force-mode-line-update t))))
 
 (defun acpe--build-prompt-content (text)
   "Convert TEXT to a content-block vector.
