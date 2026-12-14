@@ -28,7 +28,9 @@
 ;; along with agent output until the first text after the last tool
 ;; call or user message reaches the top of the window; point is then
 ;; left there so the response can be read from its start.  Typing
-;; jumps back to the prompt, see `comint-scroll-to-bottom-on-input'.
+;; jumps back to the prompt, see `comint-scroll-to-bottom-on-input',
+;; and windows that leave are not parked again until the next tool
+;; call or user message.
 
 ;;; Code:
 
@@ -53,7 +55,8 @@
 (defvar-local acpe--smart-scroll-parked nil
   "Where smart scroll last left windows, or nil.
 A cons (TURN-START . MARKER), where TURN-START is `acpe--turn-start'
-when parked.  Parking is forgotten once a new prompt starts a turn.")
+when parked.  Windows that leave MARKER are not parked there again.
+Parking is forgotten once a new prompt starts a turn.")
 
 (defun acpe--smart-scroll-reset ()
   "Forget where windows showing the current buffer were parked."
@@ -63,10 +66,12 @@ when parked.  Parking is forgotten once a new prompt starts a turn.")
 
 (defun acpe--smart-scroll-window (window anchor parked)
   "Scroll WINDOW to follow output or park it at ANCHOR.
-PARKED is where WINDOW was last parked, or nil.  Return non-nil if
-WINDOW was parked."
-  (when (or (>= (window-point window) acpe--output-end)
-            (eql (window-point window) parked))
+PARKED is where windows were last parked, or nil; a window following
+the prompt is not parked at ANCHOR again if it is PARKED.  Return
+non-nil if WINDOW was parked."
+  (when (or (eql (window-point window) parked)
+            (and (>= (window-point window) acpe--output-end)
+                 (not (eql anchor parked))))
     (let ((height (window-body-height window t)))
       (if (<= (cdr (window-text-pixel-size window anchor (point-max)
                                            nil (1+ height)))
@@ -85,9 +90,10 @@ WINDOW was parked."
 Like `eshell-smart-initialize', windows following the prompt scroll
 along with output until that text reaches the top of the window,
 then point is left there.  Typing jumps back to the prompt, see
-`comint-scroll-to-bottom-on-input'.  If no window shows the buffer,
-it is shown in a temporary one, so point is left there when it is
-displayed.  For `acpe-output-hook'."
+`comint-scroll-to-bottom-on-input', and windows that leave are not
+parked again until the next tool call or user message.  If no window
+shows the buffer, it is shown in a temporary one, so point is left
+there when it is displayed.  For `acpe-output-hook'."
   (when-let* ((acpe--output-end)
               (anchor (acpe--smart-scroll-anchor)))
     (let* ((parked (when-let* ((cell acpe--smart-scroll-parked)
@@ -107,10 +113,12 @@ displayed.  For `acpe-output-hook'."
                   ;; Selected, so moving its point moves the buffer's
                   (with-selected-window window
                     (acpe--smart-scroll-window window anchor parked)))))))
-      (acpe--smart-scroll-reset)
-      (when parked-p
-        (setq acpe--smart-scroll-parked
-              (cons acpe--turn-start (copy-marker anchor)))))))
+      ;; Keep parking at ANCHOR, even if no window is there anymore
+      (unless (and (not parked-p) (eql anchor parked))
+        (acpe--smart-scroll-reset)
+        (when parked-p
+          (setq acpe--smart-scroll-parked
+                (cons acpe--turn-start (copy-marker anchor))))))))
 
 (provide 'acpe-smart-scroll)
 ;;; acpe-smart-scroll.el ends here
