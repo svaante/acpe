@@ -46,14 +46,14 @@ acpe/NAME, when the Emacs server is running.  Meant as the value of
    (when (acpe--server-socket)
      (format "
 
-`emacsclient --eval FORM' evaluates Emacs Lisp in \
-that Emacs.  Use it to work with buffers there, such as shells, REPLs \
-and sessions with other agents.  These functions are defined for you:
+Run `emacsclient --eval FORM' to evaluate Emacs Lisp in this Emacs \
+and work with its buffers: shells, REPLs and other agents' sessions.  \
+Functions for you:
 
 %s
 
-Your session is connection %S.  Tell other agents you are an agent, \
-and who you are.  Do not send input to your own session."
+Your session is connection %S; never send input to it.  Tell other \
+agents you are an agent and who you are."
              (acpe--interop-functions) (jsonrpc-name conn)))))
 
 (defun acpe--interop-buffer-capf ()
