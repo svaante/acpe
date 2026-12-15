@@ -8,8 +8,8 @@
 ;; acpe/NAME defined here.
 ;;
 ;; `acpe-interop-system-prompt' tells the agent about emacsclient
-;; and the acpe/NAME functions, when the Emacs server is running, see
-;; `server-start'.
+;; and the acpe/NAME functions.  The agent's environment points
+;; emacsclient at this Emacs, also before `server-start'.
 
 ;;; Code:
 
@@ -22,6 +22,9 @@
                 (when (and (fboundp symbol)
                            (string-prefix-p "acpe/" (symbol-name symbol)))
                   (push symbol functions))))
+    ;; The arglist of an autoload is not known until it is loaded
+    (dolist (function functions)
+      (autoload-do-load (symbol-function function) function))
     (mapconcat
      (lambda (function)
        (format "- %s\n%s"
@@ -39,22 +42,32 @@
 (defun acpe-interop-system-prompt (conn)
   "Return a system prompt for CONN describing emacsclient.
 Extends `acpe-default-system-prompt' with the functions named
-acpe/NAME, when the Emacs server is running.  Meant as the value of
-`acpe-system-prompt'."
+acpe/NAME, unless emacsclient would reach another Emacs, see
+`server-name'.  Meant as the value of `acpe-system-prompt'."
   (concat
    (acpe-default-system-prompt conn)
-   (when (acpe--server-socket)
-     (format "
+   (pcase (acpe--server-status)
+     ('other "
+
+Never run emacsclient: it would reach another Emacs, as one has the \
+same server name as this Emacs.")
+     (status
+      (format "
 
 Run `emacsclient --eval FORM' to evaluate Emacs Lisp in this Emacs \
 and work with its buffers: shells, REPLs and other agents' sessions.  \
-Functions for you:
+Your environment points emacsclient at this Emacs, so never pass it \
+-s or -f.%s  Functions for you:
 
 %s
 
 Your session is connection %S; never send input to it.  Tell other \
 agents you are an agent and who you are."
-             (acpe--interop-functions) (jsonrpc-name conn)))))
+              (if status ""
+                "  The Emacs server was not running when this session \
+started; if emacsclient cannot connect, ask the user to run M-x \
+server-start.")
+              (acpe--interop-functions) (jsonrpc-name conn))))))
 
 (defun acpe--interop-buffer-capf ()
   "Complete buffer names in the prompt input line.

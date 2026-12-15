@@ -1012,19 +1012,32 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
                              :key (lambda (entry) (plist-get entry :sessionId))
                              :test #'equal)))))
 
-(defun acpe--server-socket ()
-  "Return the socket of the running Emacs server, or nil."
-  (when (and (bound-and-true-p server-process)
-             (process-live-p server-process)
-             (not server-use-tcp))
-    (expand-file-name server-name server-socket-dir)))
+(defun acpe--server-status ()
+  "Return the status of the Emacs server, for emacsclient in agents.
+`running' if this Emacs runs it, `other' if another Emacs runs a
+server with the same `server-name', else nil."
+  (cond ((and server-process (process-live-p server-process)) 'running)
+        ((server-running-p) 'other)))
+
+(defun acpe--server-environment ()
+  "Return environment variables pointing emacsclient at this Emacs.
+Also when the server is not running yet, so that emacsclient fails
+rather than reach another Emacs, and works once `server-start' runs.
+When another Emacs has the same `server-name', there is no such
+environment."
+  (unless (eq (acpe--server-status) 'other)
+    (if (or server-use-tcp (not server-socket-dir))
+        (list "EMACS_SOCKET_NAME"       ; Unset, it takes precedence
+              (concat "EMACS_SERVER_FILE="
+                      (expand-file-name server-name server-auth-dir)))
+      (list (concat "EMACS_SOCKET_NAME="
+                    (expand-file-name server-name server-socket-dir))))))
 
 (defun acpe--process-environment (name)
   "Return `process-environment' for the agent process of connection NAME."
   (append (list (format "INSIDE_EMACS=%s,acpe" emacs-version)
                 (concat "ACPE_CONNECTION=" name))
-          (when-let* ((socket (acpe--server-socket)))
-            (list (concat "EMACS_SOCKET_NAME=" socket)))
+          (acpe--server-environment)
           process-environment))
 
 (defun acpe-default-system-prompt (_conn)
