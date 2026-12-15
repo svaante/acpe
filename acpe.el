@@ -85,6 +85,12 @@ A string, a function called with the connection that returns a string,
 or nil for none.  Only sent to agents that support system prompts."
   :type '(choice string function (const :tag "None" nil)))
 
+(defcustom acpe-session-meta nil
+  "Plist sent as `_meta' when creating, loading or forking a session.
+A plist, a function called with the connection that returns one, or
+nil for none.  Nil values in the plist are sent as JSON null."
+  :type '(choice (const :tag "None" nil) plist function))
+
 (defcustom acpe-markdown-command "pandoc --from markdown --to html"
   "Shell command to convert markdown to HTML.  Nil for raw text."
   :type '(choice string (const nil)))
@@ -1037,13 +1043,22 @@ client.  The user reads your replies in an Emacs buffer.")
     `(:systemPrompt ( :mode "append"
                       :content [(:type "text" :text ,text)]))))
 
+(defun acpe--session-params (conn)
+  "Return params shared by session/new, session/load and session/fork.
+CONN is the connection the session belongs to."
+  (let ((meta (if (functionp acpe-session-meta)
+                  (funcall acpe-session-meta conn)
+                acpe-session-meta)))
+    `( :mcpServers []
+       ,@(acpe--system-prompt-params conn)
+       ,@(when meta `(:_meta ,meta)))))
+
 (defun acpe--session-new (conn)
   "Create a new session on CONN and store the session ID."
   (let* ((result (acpe--request
                   conn 'session/new
                   `( :cwd ,(acpe--working-directory conn)
-                     :mcpServers []
-                     ,@(acpe--system-prompt-params conn))))
+                     ,@(acpe--session-params conn))))
          (id (plist-get result :sessionId)))
     (unless id
       (error "Session/new did not return a sessionId"))
@@ -1068,8 +1083,7 @@ history into it before responding."
     (when-let* ((result (acpe--request conn 'session/load
                                        `( :sessionId ,session-id
                                           :cwd ,cwd
-                                          :mcpServers []
-                                          ,@(acpe--system-prompt-params conn))))
+                                          ,@(acpe--session-params conn))))
                 (options (append (plist-get result :configOptions) nil)))
       (setf (acpe--config-options conn) options))
     (acpe--flush-thought-chunks conn)
@@ -1087,8 +1101,7 @@ history into it before responding."
           (acpe--request conn 'session/fork
                          `( :sessionId ,(acpe--session-id source)
                             :cwd ,(acpe--working-directory conn)
-                            :mcpServers []
-                            ,@(acpe--system-prompt-params conn))))
+                            ,@(acpe--session-params conn))))
          (id (plist-get result :sessionId)))
     (unless id
       (error "Session/fork did not return a sessionId"))
