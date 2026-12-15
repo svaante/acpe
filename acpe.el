@@ -1153,7 +1153,7 @@ either."
                                          "%" "%%" (string-join
                                                    (map-values (acpe-info acpe--connection))
                                                    " "))))))))
-      ;; All, for mode lines counting waiting sessions
+      ;; All, for mode lines counting busy sessions
       (force-mode-line-update t))))
 
 (defun acpe--build-prompt-content (text)
@@ -1765,6 +1765,23 @@ project."
                  (size (cdr usage))
                  ((not (zerop size))))
               (format "/%d%%%%" (round (* 100.0 (/ (float used) size))))))
+           (:eval
+            (when-let* ((busy (cl-remove-if-not
+                               (lambda (conn)
+                                 (and (buffer-live-p (acpe--output-buffer conn))
+                                      (jsonrpc-running-p conn)
+                                      (not (acpe--waiting-p conn))))
+                               acpe--connections)))
+              (concat "/"
+                      (propertize (format "%d" (length busy))
+                                  'face 'warning
+                                  'help-echo
+                                  (concat "Number of busy sessions\n"
+                                          (mapconcat
+                                           (lambda (conn)
+                                             (or (acpe--title conn)
+                                                 (acpe--agent-name conn)))
+                                           busy "\n"))))))
            "]"))))
       (add-hook 'kill-buffer-hook
                 (lambda () (jsonrpc-shutdown acpe--connection))
