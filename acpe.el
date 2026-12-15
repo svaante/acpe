@@ -105,7 +105,8 @@ Called with the connection as argument."
   :type 'hook
   :options '(acpe-smart-scroll))
 
-(defcustom acpe-permission-hook '(acpe-notify-permission)
+(defcustom acpe-permission-hook '(acpe-notify-permission
+                                  acpe-waiting-permission-message)
   "Hook run when the agent requests permission to perform action.
 Called with the connection as argument."
   :type 'hook)
@@ -241,6 +242,7 @@ Values are strings, shown in the header line and session list.  See
             (append (acpe--pending-permissions conn)
                     (list (list :id id :method method :deferred result))))
       (acpe--update-permission-queue-positions conn)
+      (run-hook-with-args 'acpe-permission-hook conn)
       (cl-return-from jsonrpc-connection-send))
     (when method
       (setq args
@@ -346,7 +348,6 @@ Values are strings, shown in the header line and session list.  See
     ;; this reply.  Always store :toolCallId so the permission queue
     ;; can do a live buffer lookup later (session/update may not have
     ;; rendered the tool call yet when this request arrives).
-    (run-hook-with-args 'acpe-permission-hook conn)
     `( :acpe-deferred t
        :options ,(append options nil)
        :toolCallId ,(plist-get toolCall :toolCallId))))
@@ -1593,7 +1594,7 @@ project."
   :doc "Keymap for `acpe-control-mode'."
   "C-c C-c" #'acpe-accept
   "C-c C-k" #'acpe-cancel
-  "C-c n"   #'acpe-restart
+  "C-c k"   #'acpe-restart
   "C-c f"   #'acpe-fork
   "C-c r"   #'acpe-rename
   "C-c m"   #'acpe-mode-next
@@ -1616,7 +1617,7 @@ project."
   "S-<return>" #'newline
   "C-c C-c"    #'acpe-accept
   "C-c C-k"    #'acpe-cancel
-  "C-c n"      #'acpe-restart
+  "C-c k"      #'acpe-restart
   "C-c f"      #'acpe-fork
   "C-c r"      #'acpe-rename
   "TAB"        #'acpe-toggle-detail-at-point
