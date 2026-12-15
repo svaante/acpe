@@ -28,31 +28,51 @@
 
 (require 'acpe)
 
+(defvar acpe--waiting-since (make-hash-table :test #'eq :weakness 'key)
+  "Time each connection last started waiting on the user.")
+
+;;;###autoload
+(defun acpe-waiting-stamp (conn)
+  "Record that CONN started waiting on the user now.
+For `acpe-finished-hook' and `acpe-permission-hook'."
+  (puthash conn (current-time) acpe--waiting-since))
+
+(defun acpe--waiting-since (conn)
+  "Return the time CONN started waiting, or nil if it never did."
+  (or (gethash conn acpe--waiting-since)
+      (and (acpe--waiting-p conn) (acpe--updated conn))))
+
 ;;;###autoload
 (defun acpe-next-waiting (&optional n)
   "Visit the Nth next session waiting on the user.
 A session is waiting if it is idle or a permission is pending.  They
 are visited in the order they started waiting, so a session that just
 finished or asked for permission comes last.  From a session that is
-not waiting, or from another buffer, start at the first.  Signal an
-error past the last instead of wrapping around."
+no longer waiting, continue from where it was; from another buffer,
+start at the first.  Signal an error past the last instead of
+wrapping around."
   (interactive "p")
   (let* ((n (or n 1))
+         (since (and acpe--connection
+                     (acpe--waiting-since acpe--connection)))
          (conns (cl-sort (cl-remove-if-not
                           (lambda (conn)
                             (and (buffer-live-p (acpe--output-buffer conn))
-                                 (acpe--waiting-p conn)))
+                                 (acpe--waiting-p conn)
+                                 (or (null since)
+                                     (if (< n 0)
+                                         (time-less-p (acpe--waiting-since conn)
+                                                      since)
+                                       (time-less-p since
+                                                    (acpe--waiting-since conn))))))
                           (copy-sequence acpe--connections))
-                         #'time-less-p :key #'acpe--updated))
-         (pos (+ (or (cl-position acpe--connection conns)
-                     (if (< n 0) (length conns) -1))
-                 n)))
-    (cond ((null conns)
-           (user-error "No acpe session waiting"))
-          ((not (< -1 pos (length conns)))
-           (user-error "No %s acpe session waiting"
-                       (if (< n 0) "earlier" "later"))))
-    (pop-to-buffer (acpe--output-buffer (nth pos conns))
+                         (if (< n 0) (lambda (a b) (time-less-p b a)) #'time-less-p)
+                         :key #'acpe--waiting-since))
+         (conn (nth (1- (abs n)) conns)))
+    (unless conn
+      (user-error "No %s acpe session waiting"
+                  (if (< n 0) "earlier" "later")))
+    (pop-to-buffer (acpe--output-buffer conn)
                    '((display-buffer-reuse-window display-buffer-same-window)))))
 
 ;;;###autoload

@@ -25,7 +25,8 @@
 ;;   * C-u M-x acpe-list to also show stored sessions
 ;;
 ;; The list is a `next-error' buffer, like *grep*: M-g n and M-g p move
-;; to the next session waiting on the user and display it.
+;; the overlay arrow to the next session waiting on the user and display
+;; it.  Each M-x acpe-list starts over from the top.
 
 ;;; Code:
 
@@ -117,19 +118,37 @@ of an entry is either a connection or a session store record."
   (setq tabulated-list-entries #'acpe--list-entries)
   (setq tabulated-list-sort-key '("Updated"))
   (setq-local quit-window-kill-buffer t)
-  (setq-local next-error-function #'acpe--list-next-error)
+  (setq tabulated-list-printer #'acpe--list-print-entry)
+  (setq-local next-error-function #'acpe--list-next-error
+              overlay-arrow-position (make-marker))
+  (add-hook 'tabulated-list-revert-hook #'acpe--list-unset-arrow nil t)
   (tabulated-list-init-header))
 
 (defvar-local acpe--list-next-error-last nil
-  "Connection of the session last visited by `acpe--list-next-error'.")
+  "Session last visited by `acpe--list-next-error'.
+Its row is marked by `overlay-arrow-position'.  `acpe-list' resets it.")
+
+(defun acpe--list-print-entry (id cols)
+  "Print entry ID with COLS, for `tabulated-list-printer'.
+Put the overlay arrow on the session last visited by `next-error'."
+  (when (eq id acpe--list-next-error-last)
+    (set-marker overlay-arrow-position (point)))
+  (tabulated-list-print-entry id cols))
+
+(defun acpe--list-unset-arrow ()
+  "Remove the overlay arrow, for `tabulated-list-revert-hook'.
+`acpe--list-print-entry' puts it back."
+  (set-marker overlay-arrow-position nil))
 
 (defun acpe--list-next-error (n &optional reset)
   "Move to the Nth next waiting session and display it.
 For `next-error-function'.  A session is waiting if it is idle or a
 permission is pending.  Start from point when the list is in the
-selected window, else from the session visited last, wrapping around.
-With RESET, start from the top."
-  (tabulated-list-print t)
+selected window, else from the overlay arrow, wrapping around.  With
+RESET or without an arrow, start from the top."
+  (when reset
+    (setq acpe--list-next-error-last nil))
+  (revert-buffer)
   (let* ((rows (save-excursion
                  (goto-char (point-min))
                  (cl-loop for id = (tabulated-list-get-id)
@@ -139,26 +158,18 @@ With RESET, start from the top."
                           collect (point)
                           do (forward-line 1))))
          (selected (eq (window-buffer) (current-buffer)))
-         (here (cond (reset (point-min))
+         (here (cond (reset nil)
                      (selected (line-beginning-position))
-                     ((save-excursion
-                        (goto-char (point-min))
-                        (while (and (not (eobp))
-                                    (not (eq (tabulated-list-get-id)
-                                             acpe--list-next-error-last)))
-                          (forward-line 1))
-                        (unless (eobp) (point))))
-                     (t (point-min))))
-         (before (cl-count-if (lambda (pos) (< pos here)) rows))
-         (on-row (and (not reset)
-                      (or selected acpe--list-next-error-last)
-                      (memq here rows))))
+                     (t (marker-position overlay-arrow-position))))
+         (before (if here (cl-count-if (lambda (pos) (< pos here)) rows) 0)))
     (unless rows
       (user-error "No acpe session waiting"))
-    (goto-char (nth (mod (+ before n (if (and (> n 0) (not on-row)) -1 0))
+    (goto-char (nth (mod (+ before n (if (and (> n 0) (not (memq here rows)))
+                                         -1 0))
                          (length rows))
                     rows))
     (setq acpe--list-next-error-last (tabulated-list-get-id))
+    (set-marker overlay-arrow-position (point))
     (when-let* ((window (get-buffer-window)))
       (set-window-point window (point)))
     (pop-to-buffer (acpe--output-buffer acpe--list-next-error-last)
@@ -215,7 +226,8 @@ OTHER-WINDOW-P says to use another window."
   (with-current-buffer (get-buffer-create "*acpe list*")
     (unless (derived-mode-p 'acpe-list-mode)
       (acpe-list-mode))
-    (setq acpe-list--show-inactive show-inactive)
+    (setq acpe-list--show-inactive show-inactive
+          acpe--list-next-error-last nil)
     (revert-buffer)
     (setq next-error-last-buffer (current-buffer))
     (if other-window-p

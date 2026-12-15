@@ -93,12 +93,10 @@ For `acpe-prompt-mode-hook' and `acpe-capture-mode-hook'."
 
 ;;;###autoload
 (defun acpe/session-status (buffer)
-  "Return the status of the agent session in BUFFER.
-One of `idle', `busy' while answering a prompt, `permission' while
-waiting for the user to grant a permission, or `exited'.  Only send
-input to an `idle' session.  To wait for a reply, use
-`acpe/notify-when-done' instead of polling.  If `permission', tell the
-user instead of waiting."
+  "Return the status of agent session BUFFER.
+One of `idle', `busy', `permission' or `exited'.  On `permission' it
+waits for the user, so tell them.  Only send input when `idle'.  To
+wait, use `acpe/notify-when-done' rather than polling."
   (with-current-buffer (acpe--get-buffer buffer)
     (unless (derived-mode-p 'acpe-prompt-mode)
       (user-error "Not an agent session: %s" (buffer-name)))
@@ -110,10 +108,9 @@ user instead of waiting."
 
 ;;;###autoload
 (defun acpe/buffers ()
-  "Return a list of plists describing buffers.
-Each has :name, :mode and :directory.  Agent sessions also have
-:connection, :agent, :title and :status, see `acpe/session-status'.
-Buffers in modes derived from `comint-mode' run shells and REPLs."
+  "Return a plist per buffer with :name, :mode and :directory.
+Agent sessions also have :connection, :agent, :title and :status.
+Modes derived from `comint-mode' are shells and REPLs."
   (cl-loop
    for buffer in (buffer-list)
    for name = (buffer-name buffer)
@@ -129,8 +126,7 @@ Buffers in modes derived from `comint-mode' run shells and REPLs."
 
 ;;;###autoload
 (defun acpe/buffer-tail (buffer &optional chars)
-  "Return the last CHARS characters of BUFFER as plain text.
-CHARS defaults to 4000."
+  "Return the last CHARS characters of BUFFER, 4000 by default."
   (with-current-buffer (acpe--get-buffer buffer)
     (save-restriction
       (widen)
@@ -140,9 +136,8 @@ CHARS defaults to 4000."
 
 ;;;###autoload
 (defun acpe/send-input (buffer input)
-  "Send INPUT to a shell, REPL or agent session BUFFER, as if typed.
-Input the user has typed but not sent is kept.  Signal an error if
-BUFFER is an agent session that is not idle."
+  "Send INPUT to shell, REPL or agent session BUFFER, as if typed.
+An agent session must be idle."
   (with-current-buffer (acpe--get-buffer buffer)
     (unless (derived-mode-p 'comint-mode)
       (user-error "Not a comint buffer: %s" (buffer-name)))
@@ -169,8 +164,7 @@ BUFFER is an agent session that is not idle."
 
 ;;;###autoload
 (defun acpe/shell (directory)
-  "Start a shell in DIRECTORY without displaying it.
-Return the name of its buffer."
+  "Start a shell in DIRECTORY and return its buffer name."
   (let ((default-directory (file-name-as-directory
                             (expand-file-name directory)))
         (display-buffer-overriding-action acpe--interop-no-window))
@@ -178,9 +172,8 @@ Return the name of its buffer."
 
 ;;;###autoload
 (defun acpe/start-session (directory &optional prompt)
-  "Start a new agent session in DIRECTORY without displaying it.
-DIRECTORY must exist.  If PROMPT is non-nil, send it as the first
-prompt.  Return the name of the session buffer."
+  "Start an agent session in DIRECTORY and return its buffer name.
+If PROMPT is non-nil, send it as the first prompt."
   (let ((default-directory (file-name-as-directory
                             (expand-file-name directory)))
         (display-buffer-overriding-action acpe--interop-no-window))
@@ -193,12 +186,9 @@ prompt.  Return the name of the session buffer."
 
 ;;;###autoload
 (defun acpe/sessions (&optional directory)
-  "Return a list of plists describing agent sessions, open or saved.
-Each has :id, :title, :directory, :agent and :updated, the time of
-its last activity.  Open sessions also have :buffer and :status, see
-`acpe/session-status'.  The most recently active session comes first.
-With DIRECTORY, only sessions started there.  Open one with
-`acpe/open-session'."
+  "Return plists of open and saved agent sessions, latest first.
+Each has :id, :title, :directory, :agent and :updated, open ones also
+:buffer and :status.  With DIRECTORY, only sessions started there."
   (let* ((directory (and directory
                          (file-name-as-directory (expand-file-name directory))))
          (open
@@ -243,9 +233,7 @@ With DIRECTORY, only sessions started there.  Open one with
 
 ;;;###autoload
 (defun acpe/open-session (id)
-  "Open agent session ID without displaying it.
-ID is an :id from `acpe/sessions'.  A saved session is loaded with
-its history.  Return the name of the session buffer."
+  "Open agent session ID from `acpe/sessions', return its buffer name."
   (let ((display-buffer-overriding-action acpe--interop-no-window))
     (buffer-name (acpe--session-visit id))))
 
@@ -263,11 +251,9 @@ Leaves out collapsed tool call details."
 
 ;;;###autoload
 (defun acpe/last-output (buffer)
-  "Return the output of the last input in BUFFER as plain text.
-For an agent session that is the reply to the last prompt, so far
-if the session is busy, or \"\" if it has had no prompt since it was
-opened.  For a shell or REPL it is the output of the last command,
-so far if it is still running."
+  "Return the output of the last input in BUFFER, so far if busy.
+For an agent session that is the reply to its last prompt, or \"\" if
+none since it was opened.  For a shell or REPL, the last command's."
   (with-current-buffer (acpe--get-buffer buffer)
     (save-restriction
       (widen)
@@ -385,13 +371,11 @@ the process of such a buffer runs, PREDICATE must still hold after
 
 ;;;###autoload
 (defun acpe/notify-when-done (buffer connection)
-  "Send the output of BUFFER to session CONNECTION when BUFFER is done.
-BUFFER is a shell, REPL or agent session you sent input to.  It is
-done when it shows a new prompt, or, for an agent session, when its
-turn ends.  The output then comes as a prompt to the session of
-CONNECTION, normally your own, once that session is idle.  If BUFFER
-is killed first, that comes instead.  Use this instead of polling:
-call it, end your turn, and continue when the output arrives."
+  "Send the output of BUFFER to session CONNECTION once BUFFER is done.
+That is at a new prompt, or the end of a turn for an agent session.
+It comes as a prompt to CONNECTION, normally your own, once that is
+idle, or says BUFFER was killed.  Call this and end your turn rather
+than polling."
   (let* ((buffer (acpe--get-buffer buffer))
          (name (buffer-name buffer))
          (conn (or (cl-find connection acpe--connections

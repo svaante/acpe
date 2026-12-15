@@ -95,7 +95,7 @@ nil for none.  Nil values in the plist are sent as JSON null."
   "Shell command to convert markdown to HTML.  Nil for raw text."
   :type '(choice string (const nil)))
 
-(defcustom acpe-finished-hook '(acpe-notify-finished)
+(defcustom acpe-finished-hook '(acpe-notify-finished acpe-waiting-stamp)
   "Hook run after the agent completes its response.
 Called with the connection as argument."
   :type 'hook)
@@ -106,6 +106,7 @@ Called with the connection as argument."
   :options '(acpe-smart-scroll))
 
 (defcustom acpe-permission-hook '(acpe-notify-permission
+                                  acpe-waiting-stamp
                                   acpe-waiting-permission-message)
   "Hook run when the agent requests permission to perform action.
 Called with the connection as argument."
