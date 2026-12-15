@@ -37,6 +37,11 @@
   "M-p"     #'acpe-capture-previous-input
   "M-n"     #'acpe-capture-next-input)
 
+(defcustom acpe-capture-mode-hook '(acpe-interop-setup)
+  "Hook run when entering `acpe-capture-mode'."
+  :type 'hook
+  :group 'acpe)
+
 (define-derived-mode acpe-capture-mode text-mode "Acpe Capture"
   "Major mode for writing the first prompt of a session, see `acpe-capture'."
   :interactive nil

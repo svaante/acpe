@@ -60,8 +60,9 @@ and who you are.  Do not send input to your own session."
   "Complete buffer names in the prompt input line.
 Lets the user name buffers for the agent to work with through
 emacsclient.  Words starting with / are left to slash command and
-file name completion."
-  (when-let* ((prompt-end (cdr comint-last-prompt))
+file name completion.  Without a comint prompt, as in capture
+buffers, the whole buffer is input."
+  (when-let* ((prompt-end (or (cdr comint-last-prompt) (point-min)))
               ((>= (point) prompt-end))
               (start (save-excursion
                        (skip-chars-backward "^ \t\n" prompt-end)
@@ -76,8 +77,8 @@ file name completion."
 
 ;;;###autoload
 (defun acpe-interop-setup ()
-  "Complete buffer names in the current session buffer.
-For `acpe-prompt-mode-hook'."
+  "Complete buffer names in the current session or capture buffer.
+For `acpe-prompt-mode-hook' and `acpe-capture-mode-hook'."
   (add-hook 'completion-at-point-functions
             #'acpe--interop-buffer-capf nil t))
 
