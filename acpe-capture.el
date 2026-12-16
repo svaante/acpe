@@ -35,7 +35,8 @@
   "C-c C-c" #'acpe-capture-finalize
   "C-c C-k" #'acpe-capture-kill
   "M-p"     #'acpe-capture-previous-input
-  "M-n"     #'acpe-capture-next-input)
+  "M-n"     #'acpe-capture-next-input
+  "M-r"     #'acpe-capture-search-input)
 
 (defcustom acpe-capture-mode-hook '(acpe-interop-setup)
   "Hook run when entering `acpe-capture-mode'."
@@ -137,6 +138,26 @@ session and send the prompt, or \\[acpe-capture-kill] to abort."
   "Replace the capture text with the ARGth next captured prompt."
   (interactive "p" acpe-capture-mode)
   (acpe-capture-previous-input (- arg)))
+
+(defun acpe-capture-search-input ()
+  "Replace the capture text with a previously captured prompt.
+The prompt is read with completion, most recent first."
+  (interactive nil acpe-capture-mode)
+  (unless acpe--capture-history
+    (user-error "No capture history"))
+  (let ((text (completing-read
+               "Prompt: "
+               (lambda (string pred action)
+                 (if (eq action 'metadata)
+                     '(metadata (display-sort-function . identity))
+                   (complete-with-action action acpe--capture-history
+                                         string pred)))
+               nil t)))
+    (setq acpe--capture-history-index
+          (seq-position acpe--capture-history text))
+    (let ((inhibit-read-only t))
+      (erase-buffer))
+    (insert text)))
 
 (declare-function evil-set-initial-state "ext:evil-core")
 
