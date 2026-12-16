@@ -23,6 +23,7 @@
 ;;
 ;;   * M-x acpe-list to show all live sessions
 ;;   * C-u M-x acpe-list to also show stored sessions
+;;   * s in the list to only show sessions in directories matching a regexp
 ;;
 ;; The list is a `next-error' buffer, like *grep*: M-g n and M-g p move
 ;; the overlay arrow to the next live session and display it.  Each M-x
@@ -52,41 +53,58 @@
 (defvar-local acpe-list--show-inactive nil
   "Non-nil means also list stored sessions without a live connection.")
 
+(defvar-local acpe-list--directory-regexp nil
+  "If non-nil, only list sessions whose directory matches this regexp.
+`acpe-list' resets it.")
+
+(defun acpe--list-directory (id)
+  "Return the working directory of list entry ID."
+  (if (cl-typep id 'acpe-connection)
+      (acpe--working-directory id)
+    (plist-get id :workingDirectory)))
+
 (defun acpe--list-entries ()
   "Return `tabulated-list-entries' for all live connections.
-With `acpe-list--show-inactive', also include stored sessions.  The ID
-of an entry is either a connection or a session store record."
-  (append
-   (mapcar
-    (lambda (conn)
-      (list conn
-            (vector
-             (acpe--list-status conn)
-             (format-seconds "%Y, %D, %H, %M, %z%S ago"
-                             (float-time (time-since (acpe--updated conn))))
-             (if-let* ((dir (acpe--working-directory conn)))
-                 (file-name-nondirectory (directory-file-name dir))
-               "")
-             (or (acpe--title conn) (acpe--last-prompt conn) "")
-             (string-join (map-values (acpe-info conn)) " "))))
-    acpe--connections)
-   (when acpe-list--show-inactive
-     (cl-loop
-      with live = (mapcar #'acpe--session-id acpe--connections)
-      for record in (take acpe-list-max-entries (acpe--session-store-read))
-      for title = (plist-get record :firstPrompt)
-      for prompt = (plist-get record :lastPrompt)
-      unless (member (plist-get record :sessionId) live)
-      collect
-      (list record
-            (vector
-             (propertize "Off" 'font-lock-face 'shadow)
-             (format-seconds "%Y, %D, %H, %M, %z%S ago"
-                             (float-time (time-since (plist-get record :updatedAt))))
-             (file-name-nondirectory
-              (directory-file-name (plist-get record :workingDirectory)))
-             (or title prompt "")
-             (string-join (map-values (plist-get record :info)) " ")))))))
+With `acpe-list--show-inactive', also include stored sessions.  With
+`acpe-list--directory-regexp', only those in a matching directory.  The
+ID of an entry is either a connection or a session store record."
+  (cl-remove-if-not
+   (lambda (entry)
+     (or (not acpe-list--directory-regexp)
+         (when-let* ((dir (acpe--list-directory (car entry))))
+           (string-match-p acpe-list--directory-regexp
+                           (directory-file-name dir)))))
+   (append
+    (mapcar
+     (lambda (conn)
+       (list conn
+             (vector
+              (acpe--list-status conn)
+              (format-seconds "%Y, %D, %H, %M, %z%S ago"
+                              (float-time (time-since (acpe--updated conn))))
+              (if-let* ((dir (acpe--working-directory conn)))
+                  (file-name-nondirectory (directory-file-name dir))
+                "")
+              (or (acpe--title conn) (acpe--last-prompt conn) "")
+              (string-join (map-values (acpe-info conn)) " "))))
+     acpe--connections)
+    (when acpe-list--show-inactive
+      (cl-loop
+       with live = (mapcar #'acpe--session-id acpe--connections)
+       for record in (take acpe-list-max-entries (acpe--session-store-read))
+       for title = (plist-get record :firstPrompt)
+       for prompt = (plist-get record :lastPrompt)
+       unless (member (plist-get record :sessionId) live)
+       collect
+       (list record
+             (vector
+              (propertize "Off" 'font-lock-face 'shadow)
+              (format-seconds "%Y, %D, %H, %M, %z%S ago"
+                              (float-time (time-since (plist-get record :updatedAt))))
+              (file-name-nondirectory
+               (directory-file-name (plist-get record :workingDirectory)))
+              (or title prompt "")
+              (string-join (map-values (plist-get record :info)) " "))))))))
 
 (defun acpe--list-updated (id)
   "Return the last update time of list entry ID."
@@ -105,7 +123,8 @@ of an entry is either a connection or a session store record."
   "C-c C-c" #'acpe-list-accept
   "C-c C-k" #'acpe-list-cancel
   "C-c r"   #'acpe-list-rename
-  "k"       #'acpe-list-kill)
+  "k"       #'acpe-list-kill
+  "s"       #'acpe-list-filter-directory)
 
 (define-derived-mode acpe-list-mode tabulated-list-mode "Acpe Menu"
   "Major mode listing acpe sessions.
@@ -229,6 +248,20 @@ of stored sessions."
         (kill-buffer buffer)))
     (revert-buffer)))
 
+(defvar acpe-list--directory-history nil
+  "Minibuffer history of `acpe-list-filter-directory'.")
+
+(defun acpe-list-filter-directory (regexp)
+  "Only list sessions whose working directory matches REGEXP.
+An empty REGEXP lists sessions in all directories again."
+  (interactive
+   (list (read-regexp "List sessions in directories matching (empty for all)"
+                      nil 'acpe-list--directory-history)))
+  (setq acpe-list--directory-regexp (unless (string-empty-p regexp) regexp)
+        mode-line-process (and acpe-list--directory-regexp
+                               (format " [%s]" acpe-list--directory-regexp)))
+  (revert-buffer))
+
 ;;;###autoload
 (defun acpe-list (&optional show-inactive other-window-p)
   "Display a list of all active acpe sessions.
@@ -240,7 +273,9 @@ OTHER-WINDOW-P says to use another window."
     (unless (derived-mode-p 'acpe-list-mode)
       (acpe-list-mode))
     (setq acpe-list--show-inactive show-inactive
-          acpe--list-next-error-last nil)
+          acpe--list-next-error-last nil
+          acpe-list--directory-regexp nil
+          mode-line-process nil)
     (revert-buffer)
     (setq next-error-last-buffer (current-buffer))
     (if other-window-p
