@@ -25,8 +25,8 @@
 ;;   * C-u M-x acpe-list to also show stored sessions
 ;;
 ;; The list is a `next-error' buffer, like *grep*: M-g n and M-g p move
-;; the overlay arrow to the next session waiting on the user and display
-;; it.  Each M-x acpe-list starts over from the top.
+;; the overlay arrow to the next live session and display it.  Each M-x
+;; acpe-list starts over from the top.
 
 ;;; Code:
 
@@ -142,9 +142,8 @@ Put the overlay arrow on the session last visited by `next-error'."
   (set-marker overlay-arrow-position nil))
 
 (defun acpe--list-next-error (n &optional reset)
-  "Move to the Nth next waiting session and display it.
-For `next-error-function'.  A session is waiting if it is idle or a
-permission is pending.  Start from point when the list is in the
+  "Move to the Nth next live session and display it.
+For `next-error-function'.  Start from point when the list is in the
 selected window, else from the overlay arrow, wrapping around.  With
 RESET or without an arrow, start from the top."
   (when reset
@@ -154,8 +153,7 @@ RESET or without an arrow, start from the top."
                  (goto-char (point-min))
                  (cl-loop for id = (tabulated-list-get-id)
                           until (eobp)
-                          when (and (cl-typep id 'acpe-connection)
-                                    (acpe--waiting-p id))
+                          when (cl-typep id 'acpe-connection)
                           collect (point)
                           do (forward-line 1))))
          (selected (eq (window-buffer) (current-buffer)))
@@ -164,7 +162,7 @@ RESET or without an arrow, start from the top."
                      (t (marker-position overlay-arrow-position))))
          (before (if here (cl-count-if (lambda (pos) (< pos here)) rows) 0)))
     (unless rows
-      (user-error "No acpe session waiting"))
+      (user-error "No live acpe session"))
     (goto-char (nth (mod (+ before n (if (and (> n 0) (not (memq here rows)))
                                          -1 0))
                          (length rows))
