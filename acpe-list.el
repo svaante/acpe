@@ -104,7 +104,8 @@ of an entry is either a connection or a session store record."
   "RET"     #'acpe-list-visit-buffer
   "C-c C-c" #'acpe-list-accept
   "C-c C-k" #'acpe-list-cancel
-  "C-c r"   #'acpe-list-rename)
+  "C-c r"   #'acpe-list-rename
+  "k"       #'acpe-list-kill)
 
 (define-derived-mode acpe-list-mode tabulated-list-mode "Acpe Menu"
   "Major mode listing acpe sessions.
@@ -214,6 +215,20 @@ one window."
   (when-let* ((conn (tabulated-list-get-id))
               ((cl-typep conn 'acpe-connection)))
     (acpe-cancel conn)
+    (revert-buffer)))
+
+(defun acpe-list-kill ()
+  "Kill the session at point and its buffers.
+That is its prompt buffer and its diff and plan buffers.  Killing the
+prompt buffer shuts down the session, it can be reopened from the list
+of stored sessions."
+  (interactive)
+  (let ((conn (tabulated-list-get-id)))
+    (unless (cl-typep conn 'acpe-connection)
+      (user-error "No live session at point"))
+    (dolist (buffer (buffer-list))
+      (when (eq (buffer-local-value 'acpe--connection buffer) conn)
+        (kill-buffer buffer)))
     (revert-buffer)))
 
 ;;;###autoload
