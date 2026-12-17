@@ -22,13 +22,15 @@
 ;; Functions for `acpe-finished-hook' and `acpe-permission-hook' that
 ;; show a desktop notification when the agent finishes or asks for
 ;; permission, unless its session buffer is visible in a focused
-;; frame.  Without D-Bus, the notification is shown in the echo area.
+;; frame.  On macOS it goes through AppleScript, elsewhere through
+;; D-Bus, and without either it is shown in the echo area.
 
 ;;; Code:
 
 (require 'acpe)
 
 (declare-function notifications-notify "notifications")
+(declare-function ns-do-applescript "nsfns.m")
 
 (defun acpe--notify (conn body)
   "Show desktop notification BODY for CONN.
@@ -38,7 +40,10 @@ Do nothing if CONN's buffer is visible in a focused frame."
             (frame-focus-state (window-frame window)))
     (let ((title (format "acpe: %s" (or (acpe--title conn)
                                         (acpe--agent-name conn)))))
-      (cond ((featurep 'dbusbind)
+      (cond ((fboundp 'ns-do-applescript)
+             (ns-do-applescript
+              (format "display notification %S with title %S" body title)))
+            ((featurep 'dbusbind)
              (require 'notifications)
              (notifications-notify :title title :body body :app-name "Emacs"))
             (t (message "%s: %s" title body))))))
