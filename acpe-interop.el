@@ -88,12 +88,89 @@ buffers, the whole buffer is input."
             (when-let* ((buffer (get-buffer name)))
               (format " %s" (buffer-local-value 'major-mode buffer)))))))
 
+(defun acpe--interop-session-candidates ()
+  "Return an alist of session titles and plists of open sessions.
+Titles are made unique like buffer names."
+  (let (candidates)
+    (dolist (session (seq-filter (lambda (session)
+                                   (plist-get session :buffer))
+                                 (acpe/sessions))
+                     (nreverse candidates))
+      (let* ((buffer (plist-get session :buffer))
+             (title (or (car (split-string
+                              (seq-find #'stringp
+                                        (list (plist-get session :title) buffer)
+                                        "")
+                              "\n" t "[ \t]+"))
+                        (plist-get session :id)))
+             (name title)
+             (n 1))
+        (while (assoc name candidates)
+          (setq name (format "%s<%d>" title (cl-incf n))))
+        (push (cons name session) candidates)))))
+
+(defun acpe--interop-insert-session (id)
+  "Return an ACP resource block for session ID, as in `acpe/sessions'."
+  `( :type "resource"
+     :resource ( :uri ,(concat "acpe:" id)
+                 :text ,(prin1-to-string
+                         (or (seq-find (lambda (session)
+                                         (equal (plist-get session :id) id))
+                                       (acpe/sessions))
+                             (format "Unknown session %s" id)))
+                 :mimeType "text/plain")))
+
+(defun acpe--interop-session-capf ()
+  "Complete titles of open sessions after # in the prompt input line.
+Like the references of `acpe-insert', #TITLE is sent as a resource
+acpe:ID, like an Org link to the session, along with the session as it
+is in `acpe/sessions'.  Unlike its buffer name, the ID still names the
+session after Emacs restarts, and the agent opens it with
+`acpe/open-session'."
+  (when-let* ((prompt-end (or (cdr comint-last-prompt) (point-min)))
+              ((>= (point) prompt-end))
+              (start (save-excursion
+                       (skip-chars-backward "^ \t\n#" prompt-end)
+                       (point)))
+              ((eq (char-before start) ?#))
+              ((or (= (1- start) prompt-end)
+                   (memq (char-before (1- start)) '(?\s ?\t ?\n))))
+              (candidates (acpe--interop-session-candidates)))
+    (list start (point)
+          (lambda (string pred action)
+            (if (eq action 'metadata)
+                '(metadata (category . acpe-session)
+                           (display-sort-function . identity))
+              (complete-with-action action candidates string pred)))
+          :exclusive 'no
+          :annotation-function
+          (lambda (name)
+            (when-let* ((session (cdr (assoc name candidates))))
+              (format " %s %s"
+                      (plist-get session :status)
+                      (abbreviate-file-name
+                       (or (plist-get session :directory) "")))))
+          :exit-function
+          (lambda (name status)
+            (when-let* (((not (eq status 'exact)))
+                        (session (cdr (assoc name candidates)))
+                        ((looking-back (concat "#" (regexp-quote name))
+                                       (line-beginning-position))))
+              (add-text-properties
+               (match-beginning 0) (match-end 0)
+               `( acpe-lazy-insert
+                  (acpe--interop-insert-session ,(plist-get session :id))
+                  font-lock-face link
+                  rear-nonsticky t)))))))
+
 ;;;###autoload
 (defun acpe-interop-setup ()
-  "Complete buffer names in the current session or capture buffer.
+  "Complete buffer names and session titles in the current buffer.
 For `acpe-prompt-mode-hook' and `acpe-capture-mode-hook'."
   (add-hook 'completion-at-point-functions
-            #'acpe--interop-buffer-capf nil t))
+            #'acpe--interop-buffer-capf nil t)
+  (add-hook 'completion-at-point-functions
+            #'acpe--interop-session-capf nil t))
 
 ;; Functions named acpe/NAME are described to agents in the system
 ;; prompt, see `acpe-interop-system-prompt'.  Agents call them
@@ -246,7 +323,8 @@ Each has :id, :title, :directory, :agent and :updated, open ones also
 
 ;;;###autoload
 (defun acpe/open-session (id)
-  "Open agent session ID from `acpe/sessions', return its buffer name."
+  "Open agent session ID from `acpe/sessions', return its buffer name.
+The user mentions sessions as acpe:ID."
   (let ((display-buffer-overriding-action acpe--interop-no-window))
     (buffer-name (acpe--session-visit id))))
 
