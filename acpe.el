@@ -1304,6 +1304,27 @@ Return the new session buffer."
     (acpe--session-save conn))
   (acpe--prompt-update-mode-line conn))
 
+(defun acpe--connection-affixation (names collections)
+  "Return NAMES with their session titles, aligned.
+COLLECTIONS maps names to connections."
+  (let ((width (seq-max (cons 0 (mapcar #'string-pixel-width names))))
+        (sep-width (string-pixel-width " ")))
+    (mapcar
+     (lambda (name)
+       (list name ""
+             (if-let* ((title (acpe--title (cdr (assoc name collections)))))
+                 (propertize
+                  (concat
+                   (propertize
+                    " " 'display
+                    `(space :width
+                            (,(+ sep-width
+                                 (- width (string-pixel-width name))))))
+                   title)
+                  'face 'completions-annotations)
+               "")))
+     names)))
+
 (defun acpe--read-connection ()
   "Return the current buffer's or project's connection, or read one.
 With a prefix argument, always read one."
@@ -1315,7 +1336,20 @@ With a prefix argument, always read one."
                       when (buffer-live-p buffer)
                       collect (cons (buffer-name buffer) c))))
         (when collections
-          (cdr (assoc (completing-read "Connection: " collections nil t)
+          (cdr (assoc (completing-read
+                       "Connection: "
+                       (lambda (string pred action)
+                         (if (eq action 'metadata)
+                             `(metadata
+                               (display-sort-function . identity)
+                               (cycle-sort-function . identity)
+                               (affixation-function
+                                . ,(lambda (names)
+                                     (acpe--connection-affixation
+                                      names collections))))
+                           (complete-with-action action collections
+                                                 string pred)))
+                       nil t)
                       collections))))
       (user-error "No live connections")))
 
