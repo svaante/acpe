@@ -119,6 +119,9 @@ Called with the connection as argument."
 
 ;;; Connection
 
+(defvar acpe-client-capabilities-meta '(:terminal_output t)
+  "Plist sent as `_meta' of the client capabilities at initialize.")
+
 (defvar acpe--connections nil
   "List of active ACP connections.")
 
@@ -961,7 +964,7 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
                      ;; Empty hash tables serialize as {}, nil as null
                      :clientCapabilities
                      ( :session (:notices ,(make-hash-table))
-                       :_meta (:terminal_output t)))))
+                       :_meta ,acpe-client-capabilities-meta))))
          (agent-version (plist-get result :protocolVersion)))
     (unless (equal agent-version 1)
       (error "[acpe] Protocol version mismatch (client=%d agent=%d)"
