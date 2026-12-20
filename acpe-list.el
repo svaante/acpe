@@ -123,7 +123,7 @@ ID of an entry is either a connection or a session store record."
   "C-c C-c" #'acpe-list-accept
   "C-c C-k" #'acpe-list-cancel
   "C-c r"   #'acpe-list-rename
-  "k"       #'acpe-list-kill
+  "d"       #'acpe-list-kill
   "s"       #'acpe-list-filter-directory)
 
 (define-derived-mode acpe-list-mode tabulated-list-mode "Acpe Menu"
