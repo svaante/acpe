@@ -400,11 +400,8 @@ Values are strings, shown in the header line and session list.  See
                                   'acpe-tool-call-id id #'equal))
                           (tool-data (get-text-property (prop-match-beginning match)
                                                         'acpe-tool-call-data)))
-                (goto-char (1+ (prop-match-beginning match)))
-                ;; Point at the last tool call of a folded group
-                (when-let* ((group (acpe--tool-group-at (point)))
-                            ((overlay-get group 'display)))
-                  (goto-char (overlay-end group)))
+                (goto-char (acpe--tool-call-in-view
+                            (1+ (prop-match-beginning match))))
                 (move-marker acpe--prompt-overlay-arrow (line-beginning-position))
                 (pulse-momentary-highlight-one-line)
                 (message "Permission requested for %s %s"
@@ -471,7 +468,7 @@ Values are strings, shown in the header line and session list.  See
             conn (propertize text
                              'font-lock-face 'shadow
                              'acpe-thought-pending t
-                             'acpe-detail t
+                             'acpe-detail 'details
                              'acpe-details t
                              'invisible invisible)))))
       ("agent_message_chunk"
@@ -559,11 +556,9 @@ BUFFER up to `shr-max-width'."
             (or (get-buffer-window buffer t) (selected-window)))
            (or shr-max-width most-positive-fixnum))))
 
-(defun acpe--render-html (&optional width)
-  "Render the HTML in the current buffer, returning a propertized string.
-Fill it to WIDTH columns, see `acpe--fill-width'."
-  (let ((shr-width (or width shr-width)))
-    (shr-render-region (point-min) (point-max)))
+(defun acpe--render-html ()
+  "Render the HTML in the current buffer, returning a propertized string."
+  (shr-render-region (point-min) (point-max))
   (goto-char (point-min))
   ;; Move 'face properties to 'font-lock-face
   (while (< (point) (point-max))
@@ -575,9 +570,8 @@ Fill it to WIDTH columns, see `acpe--fill-width'."
       (goto-char next)))
   (buffer-string))
 
-(defun acpe--render-markdown (text &optional width)
-  "Render TEXT as markdown, returning a propertized string.
-Fill it to WIDTH columns, see `acpe--fill-width'."
+(defun acpe--render-markdown (text)
+  "Render TEXT as markdown, returning a propertized string."
   (if (not acpe-markdown-command)
       text
     (condition-case _
@@ -588,7 +582,7 @@ Fill it to WIDTH columns, see `acpe--fill-width'."
             (apply #'call-process-region
                    (point-min) (point-max)
                    (car args) t t nil (cdr args)))
-          (acpe--render-html width))
+          (acpe--render-html))
       (error text))))
 
 (defvar acpe--markdown-queue nil
@@ -597,13 +591,14 @@ Fill it to WIDTH columns, see `acpe--fill-width'."
 (defvar acpe--markdown-processes 0
   "Number of running markdown processes.")
 
-(defun acpe--render-markdown-async (text callback &optional width)
+(defun acpe--render-markdown-async (text callback)
   "Render TEXT as markdown and call CALLBACK with the propertized string.
-Fill it to WIDTH columns, see `acpe--fill-width'.  Processes run in
-parallel, at most `num-processors' at a time.  CALLBACK is called with
-nil if rendering fails."
+It is filled to `acpe--fill-width' for the current buffer, as of now.
+Processes run in parallel, at most `num-processors' at a time.
+CALLBACK is called with nil if rendering fails."
   (setq acpe--markdown-queue
-        (nconc acpe--markdown-queue (list (list text callback width))))
+        (nconc acpe--markdown-queue
+               (list (list text callback (acpe--fill-width)))))
   (acpe--markdown-run-queue))
 
 (defun acpe--markdown-run-queue ()
@@ -635,7 +630,8 @@ nil if rendering fails."
                             (if (and (eq (process-status proc) 'exit)
                                      (eql (process-exit-status proc) 0))
                                 (with-current-buffer buffer
-                                  (acpe--render-html width))
+                                  (let ((shr-width width))
+                                    (acpe--render-html)))
                               (message "[acpe] Markdown rendering failed: %s"
                                        (with-current-buffer stderr
                                          (string-trim (buffer-string))))
@@ -687,8 +683,7 @@ taking on the text properties it has at its start by then."
                      (insert rendered)
                      (delete-region (point) end))))))
            (set-marker start nil)
-           (set-marker end nil))
-         (acpe--fill-width))))))
+           (set-marker end nil)))))))
 
 (defun acpe--markdown-block-end (start end)
   "Return start of the last top-level markdown block in START..END."
@@ -858,8 +853,7 @@ Return the tool call's updated data, or nil if it is not in the buffer."
                                   (get-text-property
                                    start 'acpe-tool-call-data))))
           (let* ((rendered (acpe--render-tool-call-line
-                            data (acpe--detail-shown start end)
-                            (acpe--fill-width (acpe--output-buffer conn))))
+                            data (acpe--detail-shown start end)))
                  (group (acpe--tool-group-at start))
                  (last (and group (= start (acpe--tool-group-last group))))
                  (inhibit-read-only t))
@@ -871,7 +865,7 @@ Return the tool call's updated data, or nil if it is not in the buffer."
               (when last
                 (move-overlay group (overlay-start group)
                               (+ start acpe--tool-call-indent)))
-              (acpe--fold-tool-group group (overlay-get group 'display))))
+              (acpe--update-tool-group-count group)))
           data)))))
 
 (defun acpe--tool-group-at (pos)
@@ -896,22 +890,36 @@ Return the tool call's updated data, or nil if it is not in the buffer."
 The group ends in its indentation."
   (- (overlay-end group) acpe--tool-call-indent))
 
+(defun acpe--tool-group-count (group)
+  "Return the count of the tool calls of GROUP, an overlay, but the last."
+  (let ((others (butlast (acpe--tool-group-calls group))))
+    (propertize (string-pad (format "+%d " (length others))
+                            acpe--tool-call-indent nil t)
+                'face (if (seq-some (lambda (call)
+                                      (equal (plist-get (nth 2 call) :status)
+                                             "failed"))
+                                    others)
+                          'compilation-error
+                        'acpe-tool-group-count))))
+
 (defun acpe--fold-tool-group (group fold)
   "Fold the tool calls of GROUP, an overlay, but the last if FOLD is non-nil.
-Folded, the overlay displays a count of them in the last one's
-indentation.  Otherwise show them."
-  (overlay-put
-   group 'display
-   (when fold
-     (let ((others (butlast (acpe--tool-group-calls group))))
-       (propertize (string-pad (format "+%d " (length others))
-                               acpe--tool-call-indent nil t)
-                   'face (if (seq-some (lambda (call)
-                                         (equal (plist-get (nth 2 call) :status)
-                                                "failed"))
-                                       others)
-                             'compilation-error
-                           'acpe-tool-group-count))))))
+Folded, the overlay displays their count in the last one's indentation.
+Otherwise show them."
+  (overlay-put group 'display (when fold (acpe--tool-group-count group))))
+
+(defun acpe--update-tool-group-count (group)
+  "Update the count of GROUP, an overlay, if it is folded."
+  (when (overlay-get group 'display)
+    (acpe--fold-tool-group group t)))
+
+(defun acpe--tool-call-in-view (pos)
+  "Return POS, or the last tool call of a folded group at POS.
+That tool call is in view for the others, and for the group's count."
+  (if-let* ((group (acpe--tool-group-at pos))
+            ((overlay-get group 'display)))
+      (acpe--tool-group-last group)
+    pos))
 
 (defun acpe--tool-call-before (pos)
   "Return the start of the tool call ending on the line before POS, or nil."
@@ -929,14 +937,13 @@ A new group is folded."
       (when-let* ((start (previous-single-property-change
                           acpe--output-end 'acpe-tool-call-id))
                   (prev (acpe--tool-call-before start)))
-        (let* ((group (acpe--tool-group-at prev))
-               (fold (if group (overlay-get group 'display) t)))
-          (unless group
-            (setq group (make-overlay prev prev))
-            (overlay-put group 'acpe-tool-group t))
-          (move-overlay group (overlay-start group)
-                        (+ start acpe--tool-call-indent))
-          (acpe--fold-tool-group group fold))))))
+        (if-let* ((group (acpe--tool-group-at prev)))
+            (progn (move-overlay group (overlay-start group)
+                                 (+ start acpe--tool-call-indent))
+                   (acpe--update-tool-group-count group))
+          (let ((group (make-overlay prev (+ start acpe--tool-call-indent))))
+            (overlay-put group 'acpe-tool-group t)
+            (acpe--fold-tool-group group t)))))))
 
 (defun acpe--detail-parts (start end)
   "Return the foldable parts in START..END as (BEG . END), in order."
@@ -954,8 +961,8 @@ A new group is folded."
                 (get-text-property (car part) 'acpe-detail)))
             (acpe--detail-parts start end)))
 
-(defun acpe--render-thought-line (&optional details expanded-p)
-  "Render a thought summary, with DETAILS with visibility EXPANDED-P.
+(defun acpe--render-thought-line (&optional details shown)
+  "Render a thought summary, with DETAILS in view if SHOWN has `details'.
 DETAILS is markdown left for `acpe--render-markdown-region'."
   (let* ((in-progress (null details))
          (face (if in-progress
@@ -974,9 +981,10 @@ DETAILS is markdown left for `acpe--render-markdown-region'."
      (concat summary
              (when details
                (propertize (concat "\n" details)
-                           'acpe-detail t
+                           'acpe-detail 'details
                            'font-lock-face 'shadow
-                           'invisible (unless expanded-p 'acpe-detail))))
+                           'invisible (unless (memq 'details shown)
+                                        'acpe-detail))))
      'acpe-details t)))
 
 (defun acpe--flush-thought-chunks (conn)
@@ -992,14 +1000,14 @@ DETAILS is markdown left for `acpe--render-markdown-region'."
           (let* ((start (previous-single-property-change
                          acpe--output-end 'acpe-thought-pending))
                  (detail-pos (text-property-any
-                              start acpe--output-end 'acpe-detail t))
+                              start acpe--output-end 'acpe-detail 'details))
                  (text-start (if detail-pos
                                  (1+ detail-pos)
                                acpe--output-end))
                  (details (buffer-substring-no-properties
                            text-start acpe--output-end))
-                 (expanded (acpe--detail-shown start acpe--output-end))
-                 (rendered (acpe--render-thought-line details expanded))
+                 (rendered (acpe--render-thought-line
+                            details (acpe--detail-shown start acpe--output-end)))
                  (inhibit-read-only t))
             (delete-region start acpe--output-end)
             (goto-char start)
@@ -1019,11 +1027,7 @@ With CYCLE, show one more part each time, the other tool calls in its
 group, the rest of its title and then its output, before hiding them
 all again."
   (interactive)
-  (setq pos (or pos (acpe--foldable-pos) (point)))
-  ;; The count of a folded group stands for its last tool call
-  (when-let* ((group (acpe--tool-group-at pos))
-              ((overlay-get group 'display)))
-    (setq pos (acpe--tool-group-last group)))
+  (setq pos (acpe--tool-call-in-view (or pos (acpe--foldable-pos) (point))))
   (if-let* (((get-text-property pos 'acpe-details))
             (start (previous-single-property-change (1+ pos) 'acpe-details))
             (end (next-single-property-change pos 'acpe-details nil
