@@ -61,7 +61,8 @@ Your environment points emacsclient at this Emacs, so never pass it \
 
 %s
 
-Your session is connection %S; never send input to it."
+A BUFFER can also be an open session as acpe:ID.  Your session is \
+connection %S; never send input to it."
               (if status ""
                 "  The Emacs server was not running when this session \
 started; if emacsclient cannot connect, ask the user to run M-x \
@@ -176,8 +177,17 @@ For `acpe-prompt-mode-hook' and `acpe-capture-mode-hook'."
 ;; through emacsclient, so their docstrings are written for agents.
 
 (defun acpe--get-buffer (buffer-or-name)
-  "Return buffer BUFFER-OR-NAME or signal an error."
+  "Return buffer BUFFER-OR-NAME or signal an error.
+A name can also be acpe:ID, for the buffer of the open session ID."
   (or (get-buffer buffer-or-name)
+      (when-let* (((stringp buffer-or-name))
+                  (id (string-remove-prefix "acpe:" buffer-or-name))
+                  ((not (equal id buffer-or-name))))
+        (if-let* ((conn (cl-find id acpe--connections
+                                 :key #'acpe--session-id :test #'equal)))
+            (acpe--output-buffer conn)
+          (user-error "Session %s is not open, see `acpe/open-session'"
+                      id)))
       (user-error "No buffer named %s" buffer-or-name)))
 
 ;;;###autoload
