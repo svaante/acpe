@@ -1026,9 +1026,11 @@ DETAILS is markdown left for `acpe--render-markdown-region'."
 The details of the last tool call in a group include the others.
 With CYCLE, show one more part each time, the other tool calls in its
 group, the rest of its title and then its output, before hiding them
-all again."
+all again.  Any tool call in a group stands for its last one."
   (interactive)
-  (setq pos (acpe--tool-call-in-view (or pos (acpe--foldable-pos) (point))))
+  (setq pos (or pos (acpe--foldable-pos) (point)))
+  (when-let* ((group (acpe--tool-group-at pos)))
+    (setq pos (acpe--tool-group-last group)))
   (if-let* (((get-text-property pos 'acpe-details))
             (start (previous-single-property-change (1+ pos) 'acpe-details))
             (end (next-single-property-change pos 'acpe-details nil
