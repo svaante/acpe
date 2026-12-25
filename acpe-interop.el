@@ -223,6 +223,14 @@ Modes derived from `comint-mode' are shells and REPLs."
        (max (point-min) (- (point-max) (or chars 4000)))
        (point-max)))))
 
+(defun acpe--interop-name (buffer)
+  "Return a name for BUFFER that outlives it.
+That is acpe:ID for an agent session, otherwise its buffer name."
+  (if-let* ((conn (buffer-local-value 'acpe--connection buffer))
+            (id (acpe--session-id conn)))
+      (concat "acpe:" id)
+    (buffer-name buffer)))
+
 ;;;###autoload
 (defun acpe/send-input (buffer input &optional from)
   "Send INPUT to shell, REPL or agent session BUFFER, as if typed.
@@ -234,11 +242,25 @@ connection name as FROM, so it shows who the input is from."
     (when (derived-mode-p 'acpe-prompt-mode)
       (let ((status (acpe/session-status (current-buffer))))
         (unless (eq status 'idle)
-          (user-error "Session %s is %s" (buffer-name) status)))
-      (when from
-        (setq input (format "%sFrom %s: %s"
-                            acpe--delivered-prefix from input))))
-    (acpe--send-as-typed (current-buffer) input)
+          (user-error "Session %s is %s" (buffer-name) status))))
+    (if (and from (derived-mode-p 'acpe-prompt-mode))
+        (let ((conn (cl-find from acpe--connections
+                             :key #'jsonrpc-name :test #'equal)))
+          (acpe--deliver
+           acpe--connection
+           (format "%sFrom %s: %s" acpe--delivered-prefix
+                   (if conn (acpe--interop-name (acpe--output-buffer conn))
+                     from)
+                   input)))
+      (let* ((proc (or (get-buffer-process (current-buffer))
+                       (user-error "No process in %s" (buffer-name))))
+             (draft (delete-and-extract-region (process-mark proc)
+                                               (point-max))))
+        (goto-char (point-max))
+        (insert input)
+        (comint-send-input)
+        (goto-char (point-max))
+        (insert draft)))
     nil))
 
 ;; Agents work with buffers they cannot see, so buffers they create
@@ -453,7 +475,7 @@ the process of such a buffer runs, PREDICATE must still hold after
              ;; Another delivery or the user got there first
              ((not (eq (acpe/session-status buffer) 'idle))
               (acpe--interop-deliver conn text))
-             (t (acpe/send-input buffer text)))))))
+             (t (acpe--deliver conn text)))))))
 
 ;;;###autoload
 (defun acpe/notify-when-done (buffer connection)
@@ -463,7 +485,7 @@ It comes as a prompt to CONNECTION, normally your own, once that is
 idle, or says BUFFER was killed.  Call this and end your turn rather
 than polling."
   (let* ((buffer (acpe--get-buffer buffer))
-         (name (buffer-name buffer))
+         (name (acpe--interop-name buffer))
          (conn (or (cl-find connection acpe--connections
                             :key #'jsonrpc-name :test #'equal)
                    (user-error "No connection named %s" connection))))

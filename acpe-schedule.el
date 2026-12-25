@@ -138,9 +138,10 @@ While its session is busy, try again in `acpe--schedule-retry' seconds."
     (if (condition-case err
             (when-let* ((buffer (save-current-buffer
                                   (acpe--schedule-buffer job))))
-              (acpe--send-as-typed
-               buffer (concat acpe--delivered-prefix "Scheduled: "
-                              (plist-get job :prompt)))
+              (acpe--deliver
+               (buffer-local-value 'acpe--connection buffer)
+               (concat acpe--delivered-prefix "Scheduled: "
+                       (plist-get job :prompt)))
               (message "[acpe] Sent scheduled prompt to %s"
                        (buffer-name buffer))
               t)
