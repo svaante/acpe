@@ -501,7 +501,7 @@ Values are strings, shown in the header line and session list.  See
                       :title ,(or (plist-get update :title) "tool")
                       :kind ,(plist-get update :kind)
                       :rawInput ,(plist-get update :rawInput))
-                   nil (acpe--output-width conn)))
+                   nil (acpe--fill-width (acpe--output-buffer conn))))
        (acpe--group-tool-call conn)
        (run-hook-with-args 'acpe-tool-call-functions conn update)
        ;; Retry permission positioning now that tool_call is rendered.
@@ -549,9 +549,20 @@ Values are strings, shown in the header line and session list.  See
 
 ;;; Output rendering
 
-(defun acpe--render-html ()
-  "Render the HTML in the current buffer, returning a propertized string."
-  (shr-render-region (point-min) (point-max))
+(defun acpe--fill-width (&optional buffer)
+  "Return the number of columns to fill text in BUFFER to.
+As shr does, that is `shr-width', or the width of the window showing
+BUFFER up to `shr-max-width'."
+  (or shr-width
+      (min (window-max-chars-per-line
+            (or (get-buffer-window buffer t) (selected-window)))
+           (or shr-max-width most-positive-fixnum))))
+
+(defun acpe--render-html (&optional width)
+  "Render the HTML in the current buffer, returning a propertized string.
+Fill it to WIDTH columns, see `acpe--fill-width'."
+  (let ((shr-width (or width shr-width)))
+    (shr-render-region (point-min) (point-max)))
   (goto-char (point-min))
   ;; Move 'face properties to 'font-lock-face
   (while (< (point) (point-max))
@@ -563,8 +574,9 @@ Values are strings, shown in the header line and session list.  See
       (goto-char next)))
   (buffer-string))
 
-(defun acpe--render-markdown (text)
-  "Render TEXT as markdown, returning a propertized string."
+(defun acpe--render-markdown (text &optional width)
+  "Render TEXT as markdown, returning a propertized string.
+Fill it to WIDTH columns, see `acpe--fill-width'."
   (if (not acpe-markdown-command)
       text
     (condition-case _
@@ -575,28 +587,29 @@ Values are strings, shown in the header line and session list.  See
             (apply #'call-process-region
                    (point-min) (point-max)
                    (car args) t t nil (cdr args)))
-          (acpe--render-html))
+          (acpe--render-html width))
       (error text))))
 
 (defvar acpe--markdown-queue nil
-  "Markdown waiting for a process, a list of (TEXT . CALLBACK).")
+  "Markdown waiting for a process, a list of (TEXT CALLBACK WIDTH).")
 
 (defvar acpe--markdown-processes 0
   "Number of running markdown processes.")
 
-(defun acpe--render-markdown-async (text callback)
+(defun acpe--render-markdown-async (text callback &optional width)
   "Render TEXT as markdown and call CALLBACK with the propertized string.
-Processes run in parallel, at most `num-processors' at a time.
-CALLBACK is called with nil if rendering fails."
+Fill it to WIDTH columns, see `acpe--fill-width'.  Processes run in
+parallel, at most `num-processors' at a time.  CALLBACK is called with
+nil if rendering fails."
   (setq acpe--markdown-queue
-        (nconc acpe--markdown-queue (list (cons text callback))))
+        (nconc acpe--markdown-queue (list (list text callback width))))
   (acpe--markdown-run-queue))
 
 (defun acpe--markdown-run-queue ()
   "Start markdown processes for `acpe--markdown-queue'."
   (while (and acpe--markdown-queue
               (< acpe--markdown-processes (num-processors)))
-    (pcase-let* ((`(,text . ,callback) (pop acpe--markdown-queue))
+    (pcase-let* ((`(,text ,callback ,width) (pop acpe--markdown-queue))
                  (buffer (generate-new-buffer " *acpe-markdown*"))
                  (stderr (generate-new-buffer " *acpe-markdown stderr*"))
                  (proc nil))
@@ -621,7 +634,7 @@ CALLBACK is called with nil if rendering fails."
                             (if (and (eq (process-status proc) 'exit)
                                      (eql (process-exit-status proc) 0))
                                 (with-current-buffer buffer
-                                  (acpe--render-html))
+                                  (acpe--render-html width))
                               (message "[acpe] Markdown rendering failed: %s"
                                        (with-current-buffer stderr
                                          (string-trim (buffer-string))))
@@ -673,7 +686,8 @@ taking on the text properties it has at its start by then."
                      (insert rendered)
                      (delete-region (point) end))))))
            (set-marker start nil)
-           (set-marker end nil)))))))
+           (set-marker end nil))
+         (acpe--fill-width))))))
 
 (defun acpe--markdown-block-end (start end)
   "Return start of the last top-level markdown block in START..END."
@@ -775,19 +789,14 @@ Return STRING."
 (defconst acpe--tool-call-indent 4
   "Number of columns tool call lines are indented by.")
 
-(defun acpe--output-width (conn)
-  "Return the width of the window showing CONN's buffer, or 80."
-  (if-let* ((buffer (acpe--output-buffer conn))
-            (window (get-buffer-window buffer t)))
-      (window-max-chars-per-line window)
-    80))
-
 (defun acpe--render-tool-call-line (data &optional shown width)
   "Render tool call DATA to a propertized string.
-A title longer than a line of WIDTH columns, 80 by default, is cut.
+A title longer than a line of WIDTH columns is cut, by default where
+messages in the current buffer are filled, see `acpe--fill-width'.
 SHOWN lists the parts in view: `title' for the rest of the title and
 `output' for the output."
-  (pcase-let* ((id (plist-get data :toolCallId))
+  (pcase-let* ((width (or width (acpe--fill-width)))
+               (id (plist-get data :toolCallId))
                (status (or (plist-get data :status) "pending"))
                (title (or (plist-get data :title) "tool"))
                (`(,face ,label)
@@ -808,12 +817,13 @@ SHOWN lists the parts in view: `title' for the rest of the title and
                              (fmt (alist-get (intern (plist-get data :kind))
                                              acpe-tool-call-kind-formatters
                                              nil nil #'equal)))
-                   (propertize (funcall fmt input) 'font-lock-face 'shadow))))
+                   ;; Fill rendered markdown, as for plans, to the width
+                   (let ((shr-width width))
+                     (propertize (funcall fmt input) 'font-lock-face 'shadow)))))
                ;; Cut at the first newline or the edge, leaving a column
                ;; for the ellipsis
                (cut (min (or (string-search "\n" line) (length line))
-                         (length (truncate-string-to-width
-                                  line (1- (or width 80)))))))
+                         (length (truncate-string-to-width line (1- width))))))
     (cl-flet ((part (name string)
                 (propertize string
                             'acpe-detail name
@@ -848,7 +858,7 @@ Return the tool call's updated data, or nil if it is not in the buffer."
                                    start 'acpe-tool-call-data))))
           (let* ((rendered (acpe--render-tool-call-line
                             data (acpe--detail-shown start end)
-                            (acpe--output-width conn)))
+                            (acpe--fill-width (acpe--output-buffer conn))))
                  (group (acpe--tool-group-at start))
                  (last (and group (= start (acpe--tool-group-last group))))
                  (inhibit-read-only t))
