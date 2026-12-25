@@ -893,7 +893,7 @@ The group ends in its indentation."
 (defun acpe--tool-group-count (group)
   "Return the count of the tool calls of GROUP, an overlay, but the last."
   (let ((others (butlast (acpe--tool-group-calls group))))
-    (propertize (string-pad (format "(%d) " (length others))
+    (propertize (string-pad (format "%d " (length others))
                             acpe--tool-call-indent nil t)
                 'face (if (seq-some (lambda (call)
                                       (equal (plist-get (nth 2 call) :status)
