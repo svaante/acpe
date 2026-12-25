@@ -922,7 +922,7 @@ All calls but the last of a group are folded."
               (overlay-put group 'acpe-tool-group t)
               (overlay-put group 'acpe-fold fold)
               (overlay-put group 'acpe-count (make-overlay end end))
-              (overlay-put fold 'invisible 'acpe-detail))))
+              (overlay-put fold 'invisible 'acpe-tool-group))))
         (when-let* ((group (acpe--tool-group-at (1- acpe--output-end))))
           (acpe--update-tool-group group))))))
 
@@ -1022,7 +1022,7 @@ all again."
                                        'invisible))))
         (cl-flet ((fold-group (fold)
                     (overlay-put (overlay-get group 'acpe-fold) 'invisible
-                                 (when fold 'acpe-detail))
+                                 (when fold 'acpe-tool-group))
                     (acpe--update-tool-group group))
                   (fold-part (part fold)
                     (put-text-property (car part) (cdr part) 'invisible
@@ -1863,10 +1863,10 @@ project."
               acpe--prompt-overlay-arrow (make-marker)
               imenu-generic-expression
               `(("Prompt" ,(concat comint-prompt-regexp " *\\(\\S-.*\\)") 1))
-              buffer-invisibility-spec (cons '(acpe-detail . t)
-                                             buffer-invisibility-spec)
               buffer-display-table (make-display-table))
-  ;; Show folded details as an ellipsis
+  ;; Folded details show as an ellipsis, folded tool calls as a count
+  (add-to-invisibility-spec '(acpe-detail . t))
+  (add-to-invisibility-spec 'acpe-tool-group)
   (set-display-table-slot buffer-display-table 'selective-display [?…])
   (add-to-list 'overlay-arrow-variable-list 'acpe--prompt-overlay-arrow)
   (add-hook 'comint-input-filter-functions
