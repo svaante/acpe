@@ -184,8 +184,10 @@ A name can also be acpe:ID, for the buffer of the open session ID."
                   (id (string-remove-prefix "acpe:" buffer-or-name))
                   ((not (equal id buffer-or-name))))
         (if-let* ((conn (cl-find id acpe--connections
-                                 :key #'acpe--session-id :test #'equal)))
-            (acpe--output-buffer conn)
+                                 :key #'acpe--session-id :test #'equal))
+                  (buffer (acpe--output-buffer conn))
+                  ((buffer-live-p buffer)))
+            buffer
           (user-error "Session %s is not open, see `acpe/open-session'"
                       id)))
       (user-error "No buffer named %s" buffer-or-name)))

@@ -978,28 +978,54 @@ A new group is folded."
   "Prefix of prompts that Emacs or another agent sent, not the user.
 This is a convention, anyone can type it.")
 
+(defvar-keymap acpe--delivered-map
+  :parent acpe--detail-map
+  "RET" #'acpe-visit-session-at-point)
+
+(define-button-type 'acpe-delivered
+  :supertype 'acpe-detail
+  'action #'acpe-visit-session-at-point
+  'keymap acpe--delivered-map
+  'help-echo "RET or click to visit the session, TAB to cycle")
+
+(defun acpe-visit-session-at-point (&optional pos)
+  "Visit the session that the prompt at POS or point is from."
+  (interactive)
+  (setq pos (or pos (point)))
+  (acpe--session-visit
+   (or (get-pos-property pos 'acpe-session)
+       (get-text-property pos 'acpe-session)
+       (user-error "No session at point"))))
+
 (defun acpe--fold-delivered (beg end)
   "Fold the prompt in BEG..END if it starts with `acpe--delivered-prefix'.
 Leave its first line in view, cut like the title of a tool call, and
-hide the rest as details.  Return non-nil if it does start with it."
+hide the rest as details.  If the first line names a session as
+acpe:ID, RET and clicks visit it.  Return non-nil if it does start
+with the prefix."
   (when-let* ((text (buffer-substring-no-properties beg end))
               ((string-prefix-p acpe--delivered-prefix text)))
     (let* ((indent (make-string acpe--tool-call-indent ?\s))
            (width (- (acpe--fill-width) acpe--tool-call-indent))
-           ;; Cut at the first newline or the edge, leaving a column
-           ;; for the ellipsis
-           (cut (+ beg (min (or (string-search "\n" text) (length text))
-                            (length (truncate-string-to-width
-                                     text (1- width))))))
+           ;; Cut at the end of the first line or the edge, leaving a
+           ;; column for the ellipsis
+           (cut (+ beg (length (truncate-string-to-width
+                                (car (string-lines text)) (1- width)))))
+           (session (and (string-match "\\`[^\n]*?acpe:\\([^] \t\n:]+\\)"
+                                       text)
+                         (match-string 1 text)))
            (inhibit-read-only t))
       ;; Indented like a tool call, without changing the text
       (add-text-properties beg end `( font-lock-face shadow
                                       line-prefix ,indent
                                       wrap-prefix ,indent))
-      (when (< cut end)
-        (make-text-button beg end :type 'acpe-detail)
+      (when (or session (< cut end))
+        (make-text-button beg end :type (if session 'acpe-delivered
+                                          'acpe-detail))
         ;; Sticky so that the keymap applies at the end of the line
-        (add-text-properties beg end '(acpe-details t rear-nonsticky nil))
+        (add-text-properties beg end `( acpe-details t rear-nonsticky nil
+                                        acpe-session ,session)))
+      (when (< cut end)
         (add-text-properties cut end '(acpe-detail details
                                        invisible acpe-detail))))
     t))
@@ -1012,15 +1038,14 @@ Show it as output rather than as input, leaving any draft alone."
   ;; like a user message for what follows
   (acpe--prompt-insert
    conn
-   (if (acpe--output-end-get conn 'acpe-tool-call-id)
-       "\n"
-     (with-current-buffer (acpe--output-buffer conn)
-       (save-excursion
-         (goto-char acpe--output-end)
-         ;; Less the newlines already there
-         (make-string (+ 2 (skip-chars-backward "\n" (max (point-min)
-                                                           (- (point) 2))))
-                      ?\n))))
+   (with-current-buffer (acpe--output-buffer conn)
+     (save-excursion
+       (goto-char acpe--output-end)
+       (cond ((bobp) "")
+             ((or (eq (char-before) ?\n)
+                  (acpe--output-end-get conn 'acpe-tool-call-id))
+              "\n")
+             (t "\n\n"))))
    (propertize text 'acpe-user-message t))
   (with-current-buffer (acpe--output-buffer conn)
     (acpe--fold-delivered (- acpe--output-end (length text))
