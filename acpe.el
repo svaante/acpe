@@ -122,9 +122,10 @@ Called with the connection as argument."
 Called with the connection as argument."
   :type 'hook)
 
-(defcustom acpe-prompt-mode-hook '(acpe-interop-setup)
+(defcustom acpe-prompt-mode-hook '(acpe-interop-setup visual-line-mode)
   "Hook run when entering `acpe-prompt-mode'."
-  :type 'hook)
+  :type 'hook
+  :options '(acpe-interop-setup visual-line-mode))
 
 
 ;;; Connection
