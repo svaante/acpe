@@ -994,7 +994,6 @@ This is a convention, anyone can type it.")
   (setq pos (or pos (point)))
   (acpe--session-visit
    (or (get-pos-property pos 'acpe-session)
-       (get-text-property pos 'acpe-session)
        (user-error "No session at point"))))
 
 (defun acpe--fold-delivered (beg end)
@@ -1011,8 +1010,11 @@ with the prefix."
            ;; column for the ellipsis
            (cut (+ beg (length (truncate-string-to-width
                                 (car (string-lines text)) (1- width)))))
-           (session (and (string-match "\\`[^\n]*?acpe:\\([^] \t\n:]+\\)"
-                                       text)
+           ;; Only as Emacs writes it, not where the sender did
+           (session (and (string-match
+                          (concat "\\`" (regexp-quote acpe--delivered-prefix)
+                                  "\\(?:From \\)?acpe:\\([^ :]+\\)")
+                          text)
                          (match-string 1 text)))
            (inhibit-read-only t))
       ;; Indented like a tool call, without changing the text
@@ -1023,9 +1025,10 @@ with the prefix."
         (make-text-button beg end :type (if session 'acpe-delivered
                                           'acpe-detail))
         ;; Sticky so that the keymap applies at the end of the line
-        (add-text-properties beg end `( acpe-details t rear-nonsticky nil
+        (add-text-properties beg end `( rear-nonsticky nil
                                         acpe-session ,session)))
       (when (< cut end)
+        (put-text-property beg end 'acpe-details t)
         (add-text-properties cut end '(acpe-detail details
                                        invisible acpe-detail))))
     t))
@@ -2231,8 +2234,10 @@ EXISTING reuses a live connection instead of spawning a new process."
 (defun acpe--session-visit (id)
   "Visit the acpe session ID, loading it if needed."
   (if-let* ((conn (cl-find id acpe--connections
-                           :key #'acpe--session-id :test #'equal)))
-      (pop-to-buffer (acpe--output-buffer conn)
+                           :key #'acpe--session-id :test #'equal))
+            (buffer (acpe--output-buffer conn))
+            ((buffer-live-p buffer)))
+      (pop-to-buffer buffer
                      '((display-buffer-reuse-window display-buffer-same-window)))
     (let* ((record (or (cl-find id (acpe--session-store-read)
                                 :key (lambda (e) (plist-get e :sessionId))
