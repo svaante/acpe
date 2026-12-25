@@ -1020,6 +1020,10 @@ group, the rest of its title and then its output, before hiding them
 all again."
   (interactive)
   (setq pos (or pos (acpe--foldable-pos) (point)))
+  ;; The count of a folded group stands for its last tool call
+  (when-let* ((group (acpe--tool-group-at pos))
+              ((overlay-get group 'display)))
+    (setq pos (acpe--tool-group-last group)))
   (if-let* (((get-text-property pos 'acpe-details))
             (start (previous-single-property-change (1+ pos) 'acpe-details))
             (end (next-single-property-change pos 'acpe-details nil
