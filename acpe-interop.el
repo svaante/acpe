@@ -204,7 +204,7 @@ wait, use `acpe/notify-when-done' rather than polling."
     (let ((conn acpe--connection))
       (cond ((not (and conn (jsonrpc-running-p conn))) 'exited)
             ((acpe--pending-permissions conn) 'permission)
-            ((> (jsonrpc-continuation-count conn) 0) 'busy)
+            ((acpe--busy-p conn) 'busy)
             (t 'idle)))))
 
 ;;;###autoload

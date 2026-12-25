@@ -49,7 +49,7 @@
 (defun acpe-fakeair--rest ()
   "Return the part of the suggestion that the input lacks, or nil."
   (when-let* ((suggestion acpe-fakeair--suggestion)
-              ((zerop (jsonrpc-continuation-count acpe--connection)))
+              ((not (acpe--busy-p acpe--connection)))
               (proc (get-buffer-process (current-buffer)))
               (input (buffer-substring-no-properties
                       (min (process-mark proc) (point-max)) (point-max)))

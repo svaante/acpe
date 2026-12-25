@@ -125,7 +125,7 @@ Load JOB's session, or start a new one, without displaying it."
         (let ((conn (cl-find session acpe--connections
                              :key #'acpe--session-id :test #'equal)))
           (cond ((null conn) (acpe--session-visit session))
-                ((zerop (jsonrpc-continuation-count conn))
+                ((not (acpe--busy-p conn))
                  (acpe--output-buffer conn))))
       (let ((default-directory (plist-get job :directory))
             (acpe-command (or (plist-get job :command) acpe-command)))

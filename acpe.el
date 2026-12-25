@@ -70,6 +70,12 @@ Use it to follow the agent around, or to pick things out of tool calls
 and keep them in `acpe-info'."
   :type 'hook)
 
+(defcustom acpe-protocol-version 2
+  "Highest ACP version to ask the agent for at initialize.
+An agent that does not speak it answers with an older version, which
+acpe then speaks instead."
+  :type '(choice (const :tag "ACP v2" 2) (const :tag "ACP v1" 1)))
+
 (defcustom acpe-session-store-file
   (locate-user-emacs-file "acpe-sessions.eld")
   "File where acpe stores known session IDs for later resume."
@@ -133,9 +139,18 @@ Called with the connection as argument."
   ((agent-name
     :accessor acpe--agent-name :initarg :agent-name :initform "unknown"
     :documentation "Name of the agent.")
+   (protocol-version
+    :accessor acpe--protocol-version :initform 1
+    :documentation "ACP version agreed on at initialize.")
    (capabilities
     :accessor acpe--capabilities :initform nil
     :documentation "Agent capabilities from initialize response.")
+   (state
+    :accessor acpe--state :initform nil
+    :documentation "Session state from the last ACP v2 state_update.")
+   (terminals
+    :accessor acpe--terminals :initform nil
+    :documentation "Alist of ACP v2 terminal IDs to their output bytes.")
    (steering-p
     :accessor acpe--steering-p :initform nil
     :documentation "Non-nil if the agent accepts `_session/steering'.")
@@ -183,11 +198,41 @@ Values are strings, shown in the header line and session list.  See
 `acpe-tool-call-functions'."))
   :documentation "ACP connection to a coding agent.")
 
+(defun acpe--v2-p (conn)
+  "Return non-nil if CONN speaks ACP v2."
+  (eql (acpe--protocol-version conn) 2))
+
+(defun acpe--busy-p (conn)
+  "Return non-nil if the agent on CONN is working on a turn.
+In ACP v2 the agent reports its state, also for turns it starts on
+its own.  In ACP v1 a turn lasts as long as its prompt request."
+  (if (acpe--v2-p conn)
+      (member (acpe--state conn) '("running" "requires_action"))
+    (> (jsonrpc-continuation-count conn) 0)))
+
+(defun acpe--capability-p (conn v1-path v2-path)
+  "Return non-nil if the agent on CONN declares a capability.
+V1-PATH and V2-PATH are the keys leading to it in the capabilities
+of ACP v1 and v2."
+  (let ((caps (acpe--capabilities conn))
+        (path (if (acpe--v2-p conn) v2-path v1-path)))
+    (while (cdr path)
+      (setq caps (plist-get caps (pop path))))
+    ;; `json-parse-string' reads the empty {} capability as nil
+    (and (plist-member caps (car path))
+         (not (eq (plist-get caps (car path)) :json-false)))))
+
+(defun acpe--config-option (conn id)
+  "Return CONN's config option ID, or nil."
+  (cl-find id (acpe--config-options conn)
+           :key (lambda (o) (or (plist-get o :configId) (plist-get o :id)))
+           :test #'equal))
+
 (defun acpe--waiting-p (conn)
   "Return non-nil if CONN is idle or waiting for a permission."
   (and (jsonrpc-running-p conn)
        (or (acpe--pending-permissions conn)
-           (zerop (jsonrpc-continuation-count conn)))))
+           (not (acpe--busy-p conn)))))
 
 
 ;;; Transport
@@ -336,10 +381,16 @@ Values are strings, shown in the header line and session list.  See
 ;;; Permission request
 
 (cl-defmethod acpe-handle-request (conn (_method (eql session/request_permission))
-                                        &key sessionId options toolCall &allow-other-keys)
-  "Handle permission request OPTIONS on CONN for SESSIONID."
+                                        &key sessionId options toolCall subject
+                                        &allow-other-keys)
+  "Handle permission request OPTIONS on CONN for SESSIONID.
+TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
   (unless (equal sessionId (acpe--session-id conn))
     (jsonrpc-error "Unknown session: %s" sessionId))
+  (setq toolCall (or toolCall
+                     (plist-get subject :toolCall)
+                     (when-let* ((id (plist-get subject :toolCallId)))
+                       `(:toolCallId ,id))))
   (if (acpe--cancelling conn)
       '(:outcome (:outcome "cancelled"))
     (when-let* ((content (plist-get toolCall :content)))
@@ -423,11 +474,19 @@ Values are strings, shown in the header line and session list.  See
              (append (plist-get update :configOptions) nil))
        (acpe--prompt-update-mode-line conn))
       ("current_mode_update"
-       (when-let* ((opt (cl-find "mode" (acpe--config-options conn)
-                                 :key (lambda (o) (plist-get o :id))
-                                 :test #'equal)))
+       (when-let* ((opt (acpe--config-option conn "mode")))
          (setf (plist-get opt :currentValue) (plist-get update :currentModeId))
          (acpe--prompt-update-mode-line conn)))
+      ("state_update"
+       (let ((busy-p (acpe--busy-p conn)))
+         (setf (acpe--state conn) (plist-get update :state))
+         (cond ((acpe--busy-p conn)
+                (unless busy-p
+                  (acpe--prompt-update-mode-line conn)))
+               (busy-p
+                (acpe--turn-finished
+                 conn (plist-get update :stopReason)
+                 (map-nested-elt update '(:error :message)))))))
       ("user_message_chunk"
        (acpe--flush-thought-chunks conn)
        (acpe--flush-message-chunks conn)
@@ -491,30 +550,38 @@ Values are strings, shown in the header line and session list.  See
          (when acpe-markdown-command
            (acpe--render-message-chunks conn))))
       ("tool_call"
-       (acpe--flush-thought-chunks conn)
-       (acpe--flush-message-chunks conn)
-       (acpe--prompt-insert
-        conn "\n" (acpe--render-tool-call-line
-                   `( :toolCallId ,(plist-get update :toolCallId)
-                      :status ,(or (plist-get update :status) "pending")
-                      :title ,(or (plist-get update :title) "tool")
-                      :kind ,(plist-get update :kind)
-                      :rawInput ,(plist-get update :rawInput))
-                   nil (acpe--fill-width (acpe--output-buffer conn))))
-       (run-hook-with-args 'acpe-tool-call-functions conn update)
-       ;; Retry permission positioning now that tool_call is rendered.
-       (acpe--update-permission-queue-positions conn))
+       (acpe--insert-tool-call conn update))
       ("tool_call_update"
        ;; Terminal output is a snapshot of the command output
-       (when-let* ((output (thread-first update
-                                         (plist-get :_meta)
-                                         (plist-get :terminal_output)
-                                         (plist-get :data))))
+       (when-let* ((output (or (thread-first update
+                                             (plist-get :_meta)
+                                             (plist-get :terminal_output)
+                                             (plist-get :data))
+                               (acpe--terminal-output
+                                conn (plist-get update :content)))))
          (setq update (cl-list* :rawOutput output update)))
-       (run-hook-with-args 'acpe-tool-call-functions conn
-                           (or (when-let* ((id (plist-get update :toolCallId)))
-                                 (apply #'acpe--update-tool-call conn id update))
-                               update)))
+       (if-let* ((id (plist-get update :toolCallId))
+                 (data (apply #'acpe--update-tool-call conn id update)))
+           (run-hook-with-args 'acpe-tool-call-functions conn data)
+         (if (acpe--v2-p conn)
+             ;; ACP v2 has no tool_call, the first update starts the call
+             (acpe--insert-tool-call conn update)
+           (run-hook-with-args 'acpe-tool-call-functions conn update))))
+      ((or "terminal_update" "terminal_output_chunk")
+       (when-let* ((id (plist-get update :terminalId))
+                   (data (or (plist-get update :data)
+                             (map-nested-elt update '(:output :data)))))
+         (let ((cell (assoc id (acpe--terminals conn))))
+           (unless cell
+             (push (setq cell (list id)) (acpe--terminals conn)))
+           ;; A chunk adds to the output, an update replaces it
+           (setcdr cell (concat (when (plist-get update :data) (cdr cell))
+                                (base64-decode-string data)))
+           (when-let* ((call (acpe--terminal-tool-call conn id)))
+             (run-hook-with-args
+              'acpe-tool-call-functions conn
+              (acpe--update-tool-call
+               conn call :rawOutput (decode-coding-string (cdr cell) 'utf-8)))))))
       ("usage_update"
        (when-let* ((used (plist-get update :used))
                    (size (plist-get update :size)))
@@ -537,7 +604,7 @@ Values are strings, shown in the header line and session list.  See
                                       ("error"   'error)
                                       ("warning" 'warning)
                                       (_         'shadow)))))
-      ("plan"
+      ((or "plan" "plan_update")
        (acpe--flush-thought-chunks conn)
        (acpe--flush-message-chunks conn)
        ;; TODO Figure out what to do on plan
@@ -860,6 +927,51 @@ Return the tool call's updated data, or nil if it is not in the buffer."
             (insert rendered))
           data)))))
 
+(defun acpe--insert-tool-call (conn update)
+  "Insert the tool call that UPDATE from CONN starts."
+  (acpe--flush-thought-chunks conn)
+  (acpe--flush-message-chunks conn)
+  (acpe--prompt-insert
+   conn "\n" (acpe--render-tool-call-line
+              `( :toolCallId ,(plist-get update :toolCallId)
+                 :status ,(or (plist-get update :status) "pending")
+                 :title ,(or (plist-get update :title) "tool")
+                 :kind ,(plist-get update :kind)
+                 :rawInput ,(plist-get update :rawInput)
+                 :rawOutput ,(plist-get update :rawOutput)
+                 :content ,(plist-get update :content))
+              nil (acpe--fill-width (acpe--output-buffer conn))))
+  (run-hook-with-args 'acpe-tool-call-functions conn update)
+  ;; Retry permission positioning now that tool_call is rendered.
+  (acpe--update-permission-queue-positions conn))
+
+(defun acpe--terminal-output (conn content)
+  "Return the output of the first ACP v2 terminal in tool call CONTENT.
+Return nil if CONN has no output from it."
+  (when-let* ((terminal (seq-find (lambda (block)
+                                    (equal (plist-get block :type) "terminal"))
+                                  content))
+              (bytes (alist-get (plist-get terminal :terminalId)
+                                (acpe--terminals conn) nil nil #'equal)))
+    (decode-coding-string bytes 'utf-8)))
+
+(defun acpe--terminal-tool-call (conn terminal-id)
+  "Return the ID of the last tool call in CONN's buffer showing TERMINAL-ID."
+  (when-let* ((buffer (acpe--output-buffer conn))
+              ((buffer-live-p buffer)))
+    (with-current-buffer buffer
+      (save-excursion
+        (goto-char (point-min))
+        (let (id)
+          (while-let ((match (text-property-search-forward
+                              'acpe-tool-call-data nil nil t)))
+            (let ((data (prop-match-value match)))
+              (when (seq-some (lambda (block)
+                                (equal (plist-get block :terminalId) terminal-id))
+                              (plist-get data :content))
+                (setq id (plist-get data :toolCallId)))))
+          id)))))
+
 (defun acpe--detail-parts (start end)
   "Return the foldable parts in START..END as (BEG . END), in order."
   (let ((pos start) parts)
@@ -1087,12 +1199,17 @@ See `acpe-toggle-detail-at-point'."
 
 (defun acpe--show-diff (conn diff)
   "Show DIFF from CONN in a `diff-mode' review buffer."
-  (let* ((path (plist-get diff :path))
-         (old-text (concat (or (plist-get diff :oldText) "") "\n"))
-         (new-text (concat (plist-get diff :newText) "\n"))
+  (let* ((patch (map-nested-elt diff '(:patch :text)))
+         ;; An ACP v2 diff lists its changed files
+         (path (or (plist-get diff :path)
+                   (plist-get (seq-first (plist-get diff :changes)) :path)))
          (name (format "*acpe diff: %s*"
                        (file-name-nondirectory path)))
-         (unified (acpe--diff-string old-text new-text path))
+         (unified (or patch
+                      (acpe--diff-string
+                       (concat (or (plist-get diff :oldText) "") "\n")
+                       (concat (plist-get diff :newText) "\n")
+                       path)))
          (buffer (get-buffer-create name)))
     (with-current-buffer buffer
       (let ((inhibit-read-only t))
@@ -1141,26 +1258,49 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
                      (funcall callback nil "request timeout")))
     (jsonrpc-request conn method params :timeout nil)))
 
+(defun acpe--initialize-params (version)
+  "Return the params of initialize in ACP VERSION."
+  (let ((info '( :name "acpe"
+                 :title "Agent Client Protocol for Emacs"
+                 :version "0.1.0")))
+    (if (eql version 2)
+        `( :protocolVersion 2
+           :info ,info
+           :capabilities (:_meta ,acpe-client-capabilities-meta))
+      `( :protocolVersion 1
+         :clientInfo ,info
+         ;; Empty hash tables serialize as {}, nil as null
+         :clientCapabilities
+         ( :session (:notices ,(make-hash-table))
+           :_meta ,acpe-client-capabilities-meta)))))
+
 (defun acpe--initialize (conn)
-  "Send initialize to CONN and record capabilities."
-  (let* ((result (acpe--request
-                  conn 'initialize
-                  `( :protocolVersion 1
-                     :clientInfo ( :name "acpe"
-                                   :title "Agent Client Protocol for Emacs"
-                                   :version "0.1.0")
-                     ;; Empty hash tables serialize as {}, nil as null
-                     :clientCapabilities
-                     ( :session (:notices ,(make-hash-table))
-                       :_meta ,acpe-client-capabilities-meta))))
-         (agent-version (plist-get result :protocolVersion)))
-    (unless (equal agent-version 1)
-      (error "[acpe] Protocol version mismatch (client=%d agent=%d)"
-             1 agent-version))
-    (setf (acpe--capabilities conn) (plist-get result :agentCapabilities))
-    (setf (acpe--steering-p conn)
-          (eq t (map-nested-elt result '(:_meta :steering :supported))))
-    (setf (acpe--initialized-p conn) t)
+  "Send initialize to CONN and record capabilities.
+Ask for `acpe-protocol-version'.  An agent that answers with ACP v1,
+or rejects the request, is asked again in ACP v1."
+  (let* ((result (condition-case err
+                     (acpe--request conn 'initialize
+                                    (acpe--initialize-params
+                                     acpe-protocol-version))
+                   (jsonrpc-error
+                    (if (eql acpe-protocol-version 1)
+                        (signal (car err) (cdr err))
+                      '(:protocolVersion 1)))))
+         (version (plist-get result :protocolVersion)))
+    (when (and (eql version 1) (not (eql acpe-protocol-version 1)))
+      (setq result (acpe--request conn 'initialize (acpe--initialize-params 1))
+            version (plist-get result :protocolVersion)))
+    (unless (memql version '(1 2))
+      (error "[acpe] Protocol version mismatch (client=%d agent=%s)"
+             acpe-protocol-version version))
+    (setf (acpe--protocol-version conn) version
+          (acpe--capabilities conn)
+          (plist-get result (if (eql version 2) :capabilities :agentCapabilities))
+          ;; ACP v2 steers a running turn with session/prompt
+          (acpe--steering-p conn)
+          (and (eql version 1)
+               (eq t (map-nested-elt result '(:_meta :steering :supported))))
+          (acpe--initialized-p conn) t)
     result))
 
 (defun acpe--session-store-read ()
@@ -1238,10 +1378,9 @@ client.  The user reads your replies in an Emacs buffer.")
 
 (defun acpe--system-prompt-params (conn)
   "Return session params with `acpe-system-prompt' for CONN, or nil."
-  ;; `json-parse-string' reads the empty {} capability as nil
-  (when-let* (((plist-member (plist-get (acpe--capabilities conn)
-                                        :sessionCapabilities)
-                             :systemPrompt))
+  (when-let* ((acpe-system-prompt)
+              ((acpe--capability-p conn '(:sessionCapabilities :systemPrompt)
+                                   '(:session :systemPrompt)))
               (text (if (stringp acpe-system-prompt)
                         acpe-system-prompt
                       (funcall acpe-system-prompt conn)))
@@ -1250,7 +1389,8 @@ client.  The user reads your replies in an Emacs buffer.")
                       :content [(:type "text" :text ,text)]))))
 
 (defun acpe--session-params (conn)
-  "Return params shared by session/new, session/load and session/fork.
+  "Return params shared by the requests that start or open a session.
+That is session/new, session/load, session/resume and session/fork.
 CONN is the connection the session belongs to."
   (let ((meta (if (functionp acpe-session-meta)
                   (funcall acpe-session-meta conn)
@@ -1286,9 +1426,14 @@ history into it before responding."
           (acpe--last-prompt conn) (plist-get existing :lastPrompt)
           (acpe-info conn) (plist-get existing :info))
     (acpe--make-prompt-buffer conn)
-    (when-let* ((result (acpe--request conn 'session/load
+    ;; ACP v2 resumes a session, replaying its history if asked to
+    (when-let* ((result (acpe--request conn (if (acpe--v2-p conn)
+                                                'session/resume
+                                              'session/load)
                                        `( :sessionId ,session-id
                                           :cwd ,cwd
+                                          ,@(when (acpe--v2-p conn)
+                                              '(:replayFrom (:type "start")))
                                           ,@(acpe--session-params conn))))
                 (options (append (plist-get result :configOptions) nil)))
       (setf (acpe--config-options conn) options))
@@ -1384,9 +1529,8 @@ into that turn instead."
   (acpe--check-session conn)
   (setf (acpe--last-prompt conn) (substring-no-properties text))
   (let* ((embedded-p
-          (eq t (plist-get
-                 (plist-get (acpe--capabilities conn) :promptCapabilities)
-                 :embeddedContext)))
+          (acpe--capability-p conn '(:promptCapabilities :embeddedContext)
+                              '(:session :prompt :embeddedContext)))
          (prompt (if embedded-p
                      (acpe--build-prompt-content text)
                    (vector `( :type "text"
@@ -1398,8 +1542,7 @@ into that turn instead."
                 ((buffer-live-p buffer)))
       (with-current-buffer buffer
         (setq acpe--turn-start (copy-marker acpe--output-end))))
-    (if (and (acpe--steering-p conn)
-             (> (jsonrpc-continuation-count conn) 0))
+    (if (and (acpe--steering-p conn) (acpe--busy-p conn))
         (acpe--steer conn prompt)
       (acpe--session-prompt conn prompt))))
 
@@ -1419,25 +1562,41 @@ Fall back to `acpe--session-prompt' if the turn has already ended."
             (acpe--session-prompt conn prompt))))))
 
 (defun acpe--session-prompt (conn prompt)
-  "Send content-block vector PROMPT to CONN as a new turn."
-  (acpe--request
-   conn 'session/prompt
-   `( :sessionId ,(acpe--session-id conn)
-      :prompt ,prompt)
-   (lambda (result error)
-     (acpe--flush-thought-chunks conn)
-     (acpe--flush-message-chunks conn)
-     (setf (acpe--cancelling conn) nil)
-     (acpe--session-save conn)
-     (when error
-       (acpe--prompt-insert
-        conn "\n" (propertize error 'font-lock-face 'error)))
-     (when-let* ((reason (plist-get result :stopReason))
-                 ((not (equal reason "end_turn" ))))
-       (acpe--prompt-insert
-        conn "\n" (propertize reason 'font-lock-face 'warning)))
-     (acpe--prompt-update-mode-line conn)
-     (run-hook-with-args 'acpe-finished-hook conn))))
+  "Send content-block vector PROMPT to CONN as a new turn.
+In ACP v2 the agent answers once it takes PROMPT in, which steers a
+running turn, and reports the end of the turn in a state_update."
+  (let ((starts-turn (and (acpe--v2-p conn) (not (acpe--busy-p conn)))))
+    ;; Busy until the agent reports its state
+    (when starts-turn
+      (setf (acpe--state conn) "running"))
+    (acpe--request
+     conn 'session/prompt
+     `( :sessionId ,(acpe--session-id conn)
+        :prompt ,prompt)
+     (lambda (result error)
+       (cond ((not (acpe--v2-p conn))
+              (acpe--turn-finished conn (plist-get result :stopReason) error))
+             ((not error))
+             ((and starts-turn (equal (acpe--state conn) "running"))
+              (setf (acpe--state conn) "idle")
+              (acpe--turn-finished conn nil error))
+             (t (acpe--prompt-insert
+                 conn "\n" (propertize error 'font-lock-face 'error))))))))
+
+(defun acpe--turn-finished (conn reason error)
+  "Finish the turn on CONN, which ended for REASON or with ERROR."
+  (acpe--flush-thought-chunks conn)
+  (acpe--flush-message-chunks conn)
+  (setf (acpe--cancelling conn) nil)
+  (acpe--session-save conn)
+  (when error
+    (acpe--prompt-insert
+     conn "\n" (propertize error 'font-lock-face 'error)))
+  (when (and reason (not (equal reason "end_turn")))
+    (acpe--prompt-insert
+     conn "\n" (propertize reason 'font-lock-face 'warning)))
+  (acpe--prompt-update-mode-line conn)
+  (run-hook-with-args 'acpe-finished-hook conn))
 
 (defun acpe-restart (conn)
   "Start a new session on CONN, discarding the current context."
@@ -1459,12 +1618,11 @@ Return the new session buffer."
   (interactive (list (acpe--live-connection)))
   (unless (acpe--session-id conn)
     (user-error "No active session"))
-  ;; `json-parse-string' reads the empty {} capability as nil
-  (unless (plist-member (plist-get (acpe--capabilities conn) :sessionCapabilities)
-                        :fork)
+  (unless (acpe--capability-p conn '(:sessionCapabilities :fork)
+                              '(:session :fork))
     (user-error "Agent %s does not support forking sessions"
                 (acpe--agent-name conn)))
-  (when (> (jsonrpc-continuation-count conn) 0)
+  (when (acpe--busy-p conn)
     (user-error "Wait for the current turn to finish before forking"))
   (let* ((source-buffer (acpe--output-buffer conn))
          (transcript (when (buffer-live-p source-buffer)
@@ -1809,11 +1967,9 @@ project."
   (interactive (list (acpe--live-connection)))
   (unless (acpe--session-id conn)
     (user-error "No active session"))
-  (let* ((opts (or (acpe--config-options conn)
-                   (user-error "Agent exposes no config options")))
-         (opt (or (cl-find "mode" opts
-                           :key (lambda (o) (plist-get o :id))
-                           :test #'equal)
+  (let* ((opt (or (acpe--config-option conn "mode")
+                  (and (null (acpe--config-options conn))
+                       (user-error "Agent exposes no config options"))
                   (user-error "Agent exposes no \"mode\" config option")))
          (options (append (plist-get opt :options) nil))
          (values (mapcar (lambda (v) (plist-get v :value)) options))
@@ -1823,7 +1979,9 @@ project."
          (result (acpe--request
                   conn 'session/set_config_option
                   `( :sessionId ,(acpe--session-id conn)
-                     :configId  ,(plist-get opt :id)
+                     :configId  "mode"
+                     ;; ACP v2 says what type of value it is
+                     ,@(when (acpe--v2-p conn) '(:type "id"))
                      :value     ,next-val))))
     (setf (acpe--config-options conn)
           (append (plist-get result :configOptions) nil))
@@ -1970,7 +2128,7 @@ project."
        mode-line-process
        `((:eval
           (if (and acpe--connection
-                   (> (jsonrpc-continuation-count acpe--connection) 0))
+                   (acpe--busy-p acpe--connection))
               ,(propertize ":%s" 'face 'warning)
             ":%s"))
          (acpe--connection
@@ -1985,10 +2143,7 @@ project."
                                         map))))
            " ["
            (:eval
-            (when-let* ((opts (acpe--config-options acpe--connection))
-                        (mode-opt (cl-find "mode" opts
-                                           :key (lambda (o) (plist-get o :id))
-                                           :test #'equal))
+            (when-let* ((mode-opt (acpe--config-option acpe--connection "mode"))
                         (cur-val (plist-get mode-opt :currentValue))
                         (options (append (plist-get mode-opt :options) nil))
                         (cur-opt (cl-find cur-val options

@@ -42,7 +42,7 @@
                       '(shadow                    "Stop"))
                      ((acpe--pending-permissions conn)
                       '(compilation-warning       "Perm"))
-                     ((> (jsonrpc-continuation-count conn) 0)
+                     ((acpe--busy-p conn)
                       '(compilation-mode-line-run "Busy"))
                      (t
                       '(compilation-info          "Idle")))))
