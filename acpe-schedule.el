@@ -131,17 +131,6 @@ Load JOB's session, or start a new one, without displaying it."
             (acpe-command (or (plist-get job :command) acpe-command)))
         (acpe nil t)))))
 
-(defun acpe--schedule-send (buffer prompt)
-  "Send PROMPT to session BUFFER as if typed, keeping any draft."
-  (with-current-buffer buffer
-    (let ((draft (delete-and-extract-region
-                  (process-mark (get-buffer-process buffer)) (point-max))))
-      (goto-char (point-max))
-      (insert acpe--delivered-prefix "Scheduled: " prompt)
-      (comint-send-input)
-      (goto-char (point-max))
-      (insert draft))))
-
 (defun acpe--schedule-run (id)
   "Send the prompt of the schedule with ID.
 While its session is busy, try again in `acpe--schedule-retry' seconds."
@@ -149,7 +138,9 @@ While its session is busy, try again in `acpe--schedule-retry' seconds."
     (if (condition-case err
             (when-let* ((buffer (save-current-buffer
                                   (acpe--schedule-buffer job))))
-              (acpe--schedule-send buffer (plist-get job :prompt))
+              (acpe--send-as-typed
+               buffer (concat acpe--delivered-prefix "Scheduled: "
+                              (plist-get job :prompt)))
               (message "[acpe] Sent scheduled prompt to %s"
                        (buffer-name buffer))
               t)

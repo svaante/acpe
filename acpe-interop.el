@@ -238,16 +238,8 @@ connection name as FROM, so it shows who the input is from."
       (when from
         (setq input (format "%sFrom %s: %s"
                             acpe--delivered-prefix from input))))
-    (let* ((proc (or (get-buffer-process (current-buffer))
-                     (user-error "No process in %s" (buffer-name))))
-           (draft (delete-and-extract-region (process-mark proc)
-                                             (point-max))))
-      (goto-char (point-max))
-      (insert input)
-      (comint-send-input)
-      (goto-char (point-max))
-      (insert draft)
-      nil)))
+    (acpe--send-as-typed (current-buffer) input)
+    nil))
 
 ;; Agents work with buffers they cannot see, so buffers they create
 ;; or open are not displayed, not even in another frame.
@@ -481,9 +473,10 @@ than polling."
      (lambda ()
        (acpe--interop-deliver
         conn (if (buffer-live-p buffer)
-                 (format "[acpe] %s is done.  Its output:\n\n%s"
-                         name (string-trim (acpe/last-output buffer)))
-               (format "[acpe] %s was killed." name)))))
+                 (format "%s%s is done.  Its output:\n\n%s"
+                         acpe--delivered-prefix name
+                         (string-trim (acpe/last-output buffer)))
+               (format "%s%s was killed." acpe--delivered-prefix name)))))
     nil))
 
 (provide 'acpe-interop)

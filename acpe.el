@@ -969,24 +969,38 @@ A new group is folded."
             (acpe--detail-parts start end)))
 
 (defconst acpe--delivered-prefix "[acpe] "
-  "Prefix of prompts that Emacs or another agent sent, not the user.")
+  "Prefix of prompts that Emacs or another agent sent, not the user.
+This is a convention, anyone can type it.")
 
 (defun acpe--fold-delivered (beg end)
   "Fold the prompt in BEG..END if it starts with `acpe--delivered-prefix'.
 Leave its first line in view and hide the rest as details.  The text
 is left as it is, so this works the same on prompts replayed when a
 session is loaded."
-  (when (string-prefix-p acpe--delivered-prefix
-                         (buffer-substring-no-properties beg end))
-    (let ((cut (save-excursion (goto-char beg) (min end (pos-eol))))
-          (inhibit-read-only t))
-      (add-text-properties beg end '(acpe-details t font-lock-face shadow))
-      (make-text-button beg cut :type 'acpe-detail)
-      ;; Sticky so that the keymap applies at the end of the line
-      (put-text-property beg cut 'rear-nonsticky nil)
-      (when (< cut end)
-        (add-text-properties cut end '(acpe-detail details
-                                       invisible acpe-detail))))))
+  (when-let* (((string-prefix-p acpe--delivered-prefix
+                                (buffer-substring-no-properties beg end)))
+              (cut (save-excursion (goto-char beg) (pos-eol)))
+              ((< cut end))
+              (inhibit-read-only t))
+    (add-text-properties beg end '(acpe-details t font-lock-face shadow))
+    (make-text-button beg cut :type 'acpe-detail)
+    ;; Sticky so that the keymap applies at the end of the line
+    (put-text-property beg cut 'rear-nonsticky nil)
+    (add-text-properties cut end '(acpe-detail details
+                                   invisible acpe-detail))))
+
+(defun acpe--send-as-typed (buffer input)
+  "Send INPUT to the comint BUFFER as if typed, keeping any draft."
+  (with-current-buffer buffer
+    (let* ((proc (or (get-buffer-process buffer)
+                     (user-error "No process in %s" (buffer-name))))
+           (draft (delete-and-extract-region (process-mark proc)
+                                             (point-max))))
+      (goto-char (point-max))
+      (insert input)
+      (comint-send-input)
+      (goto-char (point-max))
+      (insert draft))))
 
 (defun acpe--render-thought-line (&optional details shown)
   "Render a thought summary, with DETAILS in view if SHOWN has `details'.
@@ -1911,9 +1925,11 @@ project."
   (add-to-invisibility-spec '(acpe-detail . t))
   (set-display-table-slot buffer-display-table 'selective-display [?…])
   (add-to-list 'overlay-arrow-variable-list 'acpe--prompt-overlay-arrow)
-  (add-hook 'comint-input-filter-functions
-            (lambda (input) (not (string-prefix-p "/" (string-trim input))))
-            nil t)
+  ;; Keep commands and delivered prompts out of the input history
+  (setq-local comint-input-filter
+              (lambda (input)
+                (not (or (string-prefix-p "/" (string-trim input))
+                         (string-prefix-p acpe--delivered-prefix input)))))
   (add-hook 'completion-at-point-functions #'acpe--prompt-command-capf nil t)
   ;; Comint requires a live process in the buffer; start a dummy one.
   (unless (comint-check-proc (current-buffer))
@@ -1932,7 +1948,7 @@ project."
   (let ((conn acpe--connection)
         (text (string-trim input)))
     (acpe--fold-delivered comint-last-input-start
-                          (+ comint-last-input-start (length input)))
+                          (1- comint-last-input-end))
     (acpe--emit-input-prompt conn)
     (cond ((string-empty-p text))
           ((string-prefix-p "/" text)
