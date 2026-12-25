@@ -804,7 +804,7 @@ SHOWN lists the parts in view: `title' for the rest of the title and
                   ("in_progress" '(compilation-mode-line-run "busy"))
                   ("completed"   '(compilation-info          "done"))
                   ("failed"      '(compilation-error         "fail"))
-                  (_             '(shadow                    "pend"))))
+                  (_             '(compilation-mode-line-run "pend"))))
                (line
                 (concat
                  (make-string acpe--tool-call-indent ?\s)
