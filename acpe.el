@@ -401,9 +401,9 @@ Values are strings, shown in the header line and session list.  See
                                                         'acpe-tool-call-data)))
                 (goto-char (1+ (prop-match-beginning match)))
                 ;; Point at the last tool call of a folded group
-                (when-let* (((invisible-p (point)))
-                            (group (acpe--tool-group-at (point))))
-                  (goto-char (1+ (overlay-end (overlay-get group 'acpe-fold)))))
+                (when-let* ((group (acpe--tool-group-at (point)))
+                            ((overlay-get group 'display)))
+                  (goto-char (overlay-end group)))
                 (move-marker acpe--prompt-overlay-arrow (line-beginning-position))
                 (pulse-momentary-highlight-one-line)
                 (message "Permission requested for %s %s"
@@ -494,17 +494,14 @@ Values are strings, shown in the header line and session list.  See
       ("tool_call"
        (acpe--flush-thought-chunks conn)
        (acpe--flush-message-chunks conn)
-       ;; Render in the buffer to cut the title at its window's edge
-       (let ((buffer (acpe--output-buffer conn)))
-         (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
-           (thread-last `( :toolCallId ,(plist-get update :toolCallId)
-                           :status ,(or (plist-get update :status) "pending")
-                           :title ,(or (plist-get update :title) "tool")
-                           :kind ,(plist-get update :kind)
-                           :rawInput ,(plist-get update :rawInput))
-                        (acpe--render-tool-call-line)
-                        (concat "\n")
-                        (acpe--prompt-insert conn))))
+       (acpe--prompt-insert
+        conn "\n" (acpe--render-tool-call-line
+                   `( :toolCallId ,(plist-get update :toolCallId)
+                      :status ,(or (plist-get update :status) "pending")
+                      :title ,(or (plist-get update :title) "tool")
+                      :kind ,(plist-get update :kind)
+                      :rawInput ,(plist-get update :rawInput))
+                   nil (acpe--output-width conn)))
        (acpe--group-tool-call conn)
        (run-hook-with-args 'acpe-tool-call-functions conn update)
        ;; Retry permission positioning now that tool_call is rendered.
@@ -775,10 +772,21 @@ Return STRING."
     (put-text-property 0 (length string) 'rear-nonsticky nil string)
     string))
 
-(defun acpe--render-tool-call-line (data &optional expanded title-expanded)
+(defconst acpe--tool-call-indent 4
+  "Number of columns tool call lines are indented by.")
+
+(defun acpe--output-width (conn)
+  "Return the width of the window showing CONN's buffer, or 80."
+  (if-let* ((buffer (acpe--output-buffer conn))
+            (window (get-buffer-window buffer t)))
+      (window-max-chars-per-line window)
+    80))
+
+(defun acpe--render-tool-call-line (data &optional shown width)
   "Render tool call DATA to a propertized string.
-A title longer than a line is cut, and the rest of it is shown if
-TITLE-EXPANDED is non-nil.  The output is shown if EXPANDED is non-nil."
+A title longer than a line of WIDTH columns, 80 by default, is cut.
+SHOWN lists the parts in view: `title' for the rest of the title and
+`output' for the output."
   (pcase-let* ((id (plist-get data :toolCallId))
                (status (or (plist-get data :status) "pending"))
                (title (or (plist-get data :title) "tool"))
@@ -790,7 +798,7 @@ TITLE-EXPANDED is non-nil.  The output is shown if EXPANDED is non-nil."
                   (_             '(shadow                    "pend"))))
                (line
                 (concat
-                 "    "
+                 (make-string acpe--tool-call-indent ?\s)
                  (make-text-button
                   (concat (propertize (format "[%s]" label) 'font-lock-face face)
                           " "
@@ -801,31 +809,27 @@ TITLE-EXPANDED is non-nil.  The output is shown if EXPANDED is non-nil."
                                              acpe-tool-call-kind-formatters
                                              nil nil #'equal)))
                    (propertize (funcall fmt input) 'font-lock-face 'shadow))))
-               ;; Cut at the first newline or the window's edge, leaving
-               ;; room for the ellipsis
+               ;; Cut at the first newline or the edge, leaving a column
+               ;; for the ellipsis
                (cut (min (or (string-search "\n" line) (length line))
                          (length (truncate-string-to-width
-                                  line
-                                  (- (if-let* ((window (get-buffer-window)))
-                                         (window-max-chars-per-line window)
-                                       80)
-                                     4))))))
-    (acpe--put-detail-map
-     (propertize
-      (concat
-       (substring line 0 cut)
-       (when (< cut (length line))
-         (propertize (substring line cut)
-                     'invisible (unless title-expanded 'acpe-detail)
-                     'acpe-title-rest t))
-       (when-let* ((output (plist-get data :rawOutput)))
-         (propertize (concat "\n" (acpe--format-raw-output output))
-                     'font-lock-face 'shadow
-                     'invisible (unless expanded 'acpe-detail)
-                     'acpe-detail t)))
-      'acpe-tool-call-id id
-      'acpe-tool-call-data data
-      'acpe-details t))))
+                                  line (1- (or width 80)))))))
+    (cl-flet ((part (name string)
+                (propertize string
+                            'acpe-detail name
+                            'invisible (unless (memq name shown) 'acpe-detail))))
+      (acpe--put-detail-map
+       (propertize
+        (concat
+         (substring line 0 cut)
+         (when (< cut (length line))
+           (part 'title (substring line cut)))
+         (when-let* ((output (plist-get data :rawOutput)))
+           (part 'output (propertize (concat "\n" (acpe--format-raw-output output))
+                                     'font-lock-face 'shadow))))
+        'acpe-tool-call-id id
+        'acpe-tool-call-data data
+        'acpe-details t)))))
 
 (defun acpe--update-tool-call (conn id &rest updates)
   "Update tool call ID in CONN's buffer with UPDATES.
@@ -842,23 +846,21 @@ Return the tool call's updated data, or nil if it is not in the buffer."
                     (data (append updates
                                   (get-text-property
                                    start 'acpe-tool-call-data))))
-          (let* ((expanded (acpe--detail-expanded-p start end))
-                 (title-expanded
-                  (when-let* ((pos (text-property-any start end
-                                                      'acpe-title-rest t)))
-                    (null (get-text-property pos 'invisible))))
-                 (rendered (acpe--render-tool-call-line
-                            data expanded title-expanded))
+          (let* ((rendered (acpe--render-tool-call-line
+                            data (acpe--detail-shown start end)
+                            (acpe--output-width conn)))
                  (group (acpe--tool-group-at start))
+                 (last (and group (= start (acpe--tool-group-last group))))
                  (inhibit-read-only t))
             (delete-region start end)
             (goto-char start)
             (insert rendered)
             (when group
-              ;; The last tool call of a group is inserted at its end
-              (move-overlay group (overlay-start group)
-                            (max (point) (overlay-end group)))
-              (acpe--update-tool-group group)))
+              ;; The group ends in the last tool call's indentation
+              (when last
+                (move-overlay group (overlay-start group)
+                              (+ start acpe--tool-call-indent)))
+              (acpe--fold-tool-group group (overlay-get group 'display))))
           data)))))
 
 (defun acpe--tool-group-at (pos)
@@ -871,65 +873,75 @@ Return the tool call's updated data, or nil if it is not in the buffer."
   (save-excursion
     (goto-char (overlay-start group))
     (let (calls)
-      (while-let ((match (text-property-search-forward
-                          'acpe-tool-call-data nil nil t))
-                  ((<= (prop-match-end match) (overlay-end group))))
+      (while-let ((match (text-property-search-forward 'acpe-tool-call-data))
+                  ((< (prop-match-beginning match) (overlay-end group))))
         (push (list (prop-match-beginning match) (prop-match-end match)
                     (prop-match-value match))
               calls))
       (nreverse calls))))
 
-(defun acpe--update-tool-group (group)
-  "Fold all tool calls of GROUP, an overlay, but the last.
-While folded, the last one shows a count of the others in its indentation."
-  (pcase-let* ((calls (acpe--tool-group-calls group))
-               (`(,beg) (car (last calls)))
-               (fold (overlay-get group 'acpe-fold))
-               (count (overlay-get group 'acpe-count))
-               (failed (seq-some (lambda (call)
-                                   (equal (plist-get (nth 2 call) :status)
-                                          "failed"))
-                                 (butlast calls))))
-    (move-overlay fold (overlay-start group) (1- beg))
-    ;; Tool call lines start with four spaces
-    (move-overlay count beg (+ beg 4))
-    (overlay-put count 'display
-                 (when (overlay-get fold 'invisible)
-                   (propertize (format "%3s " (format "+%d" (1- (length calls))))
-                               'face (if failed
-                                         'compilation-error
-                                       'acpe-tool-group-count))))))
+(defun acpe--tool-group-last (group)
+  "Return the start of the last tool call in GROUP, an overlay.
+The group ends in its indentation."
+  (- (overlay-end group) acpe--tool-call-indent))
+
+(defun acpe--fold-tool-group (group fold)
+  "Fold the tool calls of GROUP, an overlay, but the last if FOLD is non-nil.
+Folded, the overlay displays a count of them in the last one's
+indentation.  Otherwise show them."
+  (overlay-put
+   group 'display
+   (when fold
+     (let ((others (butlast (acpe--tool-group-calls group))))
+       (propertize (string-pad (format "+%d " (length others))
+                               acpe--tool-call-indent nil t)
+                   'face (if (seq-some (lambda (call)
+                                         (equal (plist-get (nth 2 call) :status)
+                                                "failed"))
+                                       others)
+                             'compilation-error
+                           'acpe-tool-group-count))))))
+
+(defun acpe--tool-call-before (pos)
+  "Return the start of the tool call ending on the line before POS, or nil."
+  (when (and (> pos (1+ (point-min)))
+             (get-text-property (- pos 2) 'acpe-tool-call-id))
+    (previous-single-property-change (1- pos) 'acpe-tool-call-id)))
 
 (defun acpe--group-tool-call (conn)
   "Group the tool call last inserted in CONN's buffer with the one before.
-All calls but the last of a group are folded."
+A new group is folded."
   (when-let* (acpe-group-tool-calls
               (buffer (acpe--output-buffer conn))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
-      ;; Each tool call is a newline followed by its line
-      (when-let* ((end (marker-position acpe--output-end))
-                  (start (previous-single-property-change
-                          end 'acpe-tool-call-id))
-                  ((> start (+ (point-min) 2)))
-                  ((get-text-property (- start 2) 'acpe-tool-call-id)))
-        (if-let* ((group (acpe--tool-group-at (- start 2))))
-            (move-overlay group (overlay-start group) end)
-          (when-let* ((prev (previous-single-property-change
-                             (1- start) 'acpe-tool-call-id)))
-            (let ((group (make-overlay (1- prev) end))
-                  (fold (make-overlay (1- prev) end)))
-              (overlay-put group 'acpe-tool-group t)
-              (overlay-put group 'acpe-fold fold)
-              (overlay-put group 'acpe-count (make-overlay end end))
-              (overlay-put fold 'invisible 'acpe-tool-group))))
-        (when-let* ((group (acpe--tool-group-at (1- acpe--output-end))))
-          (acpe--update-tool-group group))))))
+      (when-let* ((start (previous-single-property-change
+                          acpe--output-end 'acpe-tool-call-id))
+                  (prev (acpe--tool-call-before start)))
+        (let* ((group (acpe--tool-group-at prev))
+               (fold (if group (overlay-get group 'display) t)))
+          (unless group
+            (setq group (make-overlay prev prev))
+            (overlay-put group 'acpe-tool-group t))
+          (move-overlay group (overlay-start group)
+                        (+ start acpe--tool-call-indent))
+          (acpe--fold-tool-group group fold))))))
 
-(defun acpe--detail-expanded-p (start end)
-  "Non-nil if acpe-detail is visible in START..END."
-  (when-let* ((pos (text-property-any start end 'acpe-detail t)))
-    (null (get-text-property pos 'invisible))))
+(defun acpe--detail-parts (start end)
+  "Return the foldable parts in START..END as (BEG . END), in order."
+  (let ((pos start) parts)
+    (while (setq pos (text-property-not-all pos end 'acpe-detail nil))
+      (let ((next (next-single-property-change pos 'acpe-detail nil end)))
+        (push (cons pos next) parts)
+        (setq pos next)))
+    (nreverse parts)))
+
+(defun acpe--detail-shown (start end)
+  "Return the names of the parts in START..END that are in view."
+  (seq-keep (lambda (part)
+              (unless (invisible-p (car part))
+                (get-text-property (car part) 'acpe-detail)))
+            (acpe--detail-parts start end)))
 
 (defun acpe--render-thought-line (&optional details expanded-p)
   "Render a thought summary, with DETAILS with visibility EXPANDED-P.
@@ -975,7 +987,7 @@ DETAILS is markdown left for `acpe--render-markdown-region'."
                                acpe--output-end))
                  (details (buffer-substring-no-properties
                            text-start acpe--output-end))
-                 (expanded (acpe--detail-expanded-p start acpe--output-end))
+                 (expanded (acpe--detail-shown start acpe--output-end))
                  (rendered (acpe--render-thought-line details expanded))
                  (inhibit-read-only t))
             (delete-region start acpe--output-end)
@@ -1001,37 +1013,22 @@ all again."
             (start (previous-single-property-change (1+ pos) 'acpe-details))
             (end (next-single-property-change pos 'acpe-details nil
                                               (point-max))))
-      (let* ((parts
-              (delq nil
-                    (mapcar (lambda (prop)
-                              (when-let* ((beg (text-property-any
-                                                start end prop t)))
-                                (cons beg (next-single-property-change
-                                           beg prop nil end))))
-                            '(acpe-title-rest acpe-detail))))
-             (hidden (seq-filter (lambda (part)
-                                   (get-text-property (car part) 'invisible))
+      (let* ((parts (acpe--detail-parts start end))
+             (hidden (seq-filter (lambda (part) (invisible-p (car part)))
                                  parts))
              ;; Only the last tool call of a group shows its others
              (group (when-let* ((group (acpe--tool-group-at start))
-                                ((> start (overlay-end
-                                           (overlay-get group 'acpe-fold)))))
+                                ((= start (acpe--tool-group-last group))))
                       group))
-             (folded (and group
-                          (overlay-get (overlay-get group 'acpe-fold)
-                                       'invisible))))
-        (cl-flet ((fold-group (fold)
-                    (overlay-put (overlay-get group 'acpe-fold) 'invisible
-                                 (when fold 'acpe-tool-group))
-                    (acpe--update-tool-group group))
-                  (fold-part (part fold)
+             (folded (and group (overlay-get group 'display))))
+        (cl-flet ((fold-part (part fold)
                     (put-text-property (car part) (cdr part) 'invisible
                                        (when fold 'acpe-detail))))
-          (cond ((and cycle folded) (fold-group nil))
+          (cond ((and cycle folded) (acpe--fold-tool-group group nil))
                 ((and cycle hidden) (fold-part (car hidden) nil))
                 (t (let ((fold (not (or folded hidden))))
                      (dolist (part parts) (fold-part part fold))
-                     (when group (fold-group fold)))))))
+                     (when group (acpe--fold-tool-group group fold)))))))
     (user-error "No foldable item at point")))
 
 (defun acpe-cycle-detail-at-point ()
@@ -1863,10 +1860,11 @@ project."
               acpe--prompt-overlay-arrow (make-marker)
               imenu-generic-expression
               `(("Prompt" ,(concat comint-prompt-regexp " *\\(\\S-.*\\)") 1))
-              buffer-display-table (make-display-table))
-  ;; Folded details show as an ellipsis, folded tool calls as a count
+              buffer-display-table (if standard-display-table
+                                       (copy-sequence standard-display-table)
+                                     (make-display-table)))
+  ;; Show folded details as an ellipsis
   (add-to-invisibility-spec '(acpe-detail . t))
-  (add-to-invisibility-spec 'acpe-tool-group)
   (set-display-table-slot buffer-display-table 'selective-display [?…])
   (add-to-list 'overlay-arrow-variable-list 'acpe--prompt-overlay-arrow)
   (add-hook 'comint-input-filter-functions
