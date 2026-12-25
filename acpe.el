@@ -1023,14 +1023,13 @@ DETAILS is markdown left for `acpe--render-markdown-region'."
 
 (defun acpe-toggle-detail-at-point (&optional pos cycle)
   "Show or hide the details of the thought or tool call at POS or point.
-The details of the last tool call in a group include the others.
+The details of a tool call in a group include the others.  While the
+group is folded, its last tool call stands for all of them.
 With CYCLE, show one more part each time, the other tool calls in its
 group, the rest of its title and then its output, before hiding them
-all again.  Any tool call in a group stands for its last one."
+all again."
   (interactive)
-  (setq pos (or pos (acpe--foldable-pos) (point)))
-  (when-let* ((group (acpe--tool-group-at pos)))
-    (setq pos (acpe--tool-group-last group)))
+  (setq pos (acpe--tool-call-in-view (or pos (acpe--foldable-pos) (point))))
   (if-let* (((get-text-property pos 'acpe-details))
             (start (previous-single-property-change (1+ pos) 'acpe-details))
             (end (next-single-property-change pos 'acpe-details nil
@@ -1038,10 +1037,7 @@ all again.  Any tool call in a group stands for its last one."
       (let* ((parts (acpe--detail-parts start end))
              (hidden (seq-filter (lambda (part) (invisible-p (car part)))
                                  parts))
-             ;; Only the last tool call of a group shows its others
-             (group (when-let* ((group (acpe--tool-group-at start))
-                                ((= start (acpe--tool-group-last group))))
-                      group))
+             (group (acpe--tool-group-at start))
              (folded (and group (overlay-get group 'display))))
         (cl-flet ((fold-part (part fold)
                     (put-text-property (car part) (cdr part) 'invisible
