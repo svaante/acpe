@@ -903,7 +903,7 @@ The group ends in its indentation."
                         'acpe-tool-group-count))))
 
 (defun acpe--fold-tool-group (group fold)
-  "Fold the tool calls of GROUP, an overlay, but the last if FOLD is non-nil.
+  "If FOLD is non-nil, fold all tool calls of GROUP, an overlay, but the last.
 Folded, the overlay displays their count in the last one's indentation.
 Otherwise show them."
   (overlay-put group 'display (when fold (acpe--tool-group-count group))))
@@ -936,12 +936,13 @@ A new group is folded."
     (with-current-buffer buffer
       (when-let* ((start (previous-single-property-change
                           acpe--output-end 'acpe-tool-call-id))
-                  (prev (acpe--tool-call-before start)))
+                  (prev (acpe--tool-call-before start))
+                  ;; The group ends in the new tool call's indentation
+                  (end (+ start acpe--tool-call-indent)))
         (if-let* ((group (acpe--tool-group-at prev)))
-            (progn (move-overlay group (overlay-start group)
-                                 (+ start acpe--tool-call-indent))
+            (progn (move-overlay group (overlay-start group) end)
                    (acpe--update-tool-group-count group))
-          (let ((group (make-overlay prev (+ start acpe--tool-call-indent))))
+          (let ((group (make-overlay prev end)))
             (overlay-put group 'acpe-tool-group t)
             (acpe--fold-tool-group group t)))))))
 
