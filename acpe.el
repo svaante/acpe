@@ -452,7 +452,13 @@ Values are strings, shown in the header line and session list.  See
          (acpe--prompt-insert
           conn (propertize text
                            'font-lock-face 'comint-highlight-input
-                           'acpe-user-message t))))
+                           'acpe-user-message t))
+         ;; Refold the whole message, chunks may split its first line
+         (with-current-buffer (acpe--output-buffer conn)
+           (acpe--fold-delivered
+            (previous-single-property-change acpe--output-end
+                                             'acpe-user-message)
+            acpe--output-end))))
       ("agent_thought_chunk"
        (acpe--flush-message-chunks conn)
        (when-let* ((content (plist-get update :content))
@@ -961,6 +967,26 @@ A new group is folded."
               (unless (invisible-p (car part))
                 (get-text-property (car part) 'acpe-detail)))
             (acpe--detail-parts start end)))
+
+(defconst acpe--delivered-prefix "[acpe] "
+  "Prefix of prompts that Emacs or another agent sent, not the user.")
+
+(defun acpe--fold-delivered (beg end)
+  "Fold the prompt in BEG..END if it starts with `acpe--delivered-prefix'.
+Leave its first line in view and hide the rest as details.  The text
+is left as it is, so this works the same on prompts replayed when a
+session is loaded."
+  (when (string-prefix-p acpe--delivered-prefix
+                         (buffer-substring-no-properties beg end))
+    (let ((cut (save-excursion (goto-char beg) (min end (pos-eol))))
+          (inhibit-read-only t))
+      (add-text-properties beg end '(acpe-details t font-lock-face shadow))
+      (make-text-button beg cut :type 'acpe-detail)
+      ;; Sticky so that the keymap applies at the end of the line
+      (put-text-property beg cut 'rear-nonsticky nil)
+      (when (< cut end)
+        (add-text-properties cut end '(acpe-detail details
+                                       invisible acpe-detail))))))
 
 (defun acpe--render-thought-line (&optional details shown)
   "Render a thought summary, with DETAILS in view if SHOWN has `details'.
@@ -1905,6 +1931,8 @@ project."
   "Comint input-sender; dispatch INPUT for the current connection."
   (let ((conn acpe--connection)
         (text (string-trim input)))
+    (acpe--fold-delivered comint-last-input-start
+                          (+ comint-last-input-start (length input)))
     (acpe--emit-input-prompt conn)
     (cond ((string-empty-p text))
           ((string-prefix-p "/" text)

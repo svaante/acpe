@@ -137,7 +137,7 @@ Load JOB's session, or start a new one, without displaying it."
     (let ((draft (delete-and-extract-region
                   (process-mark (get-buffer-process buffer)) (point-max))))
       (goto-char (point-max))
-      (insert prompt)
+      (insert acpe--delivered-prefix "Scheduled: " prompt)
       (comint-send-input)
       (goto-char (point-max))
       (insert draft))))

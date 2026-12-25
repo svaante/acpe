@@ -61,8 +61,7 @@ Your environment points emacsclient at this Emacs, so never pass it \
 
 %s
 
-Your session is connection %S; never send input to it.  Tell other \
-agents you are an agent and who you are."
+Your session is connection %S; never send input to it."
               (if status ""
                 "  The Emacs server was not running when this session \
 started; if emacsclient cannot connect, ask the user to run M-x \
@@ -225,16 +224,20 @@ Modes derived from `comint-mode' are shells and REPLs."
        (point-max)))))
 
 ;;;###autoload
-(defun acpe/send-input (buffer input)
+(defun acpe/send-input (buffer input &optional from)
   "Send INPUT to shell, REPL or agent session BUFFER, as if typed.
-An agent session must be idle."
+An agent session must be idle.  When sending to one, pass your own
+connection name as FROM, so it shows who the input is from."
   (with-current-buffer (acpe--get-buffer buffer)
     (unless (derived-mode-p 'comint-mode)
       (user-error "Not a comint buffer: %s" (buffer-name)))
     (when (derived-mode-p 'acpe-prompt-mode)
       (let ((status (acpe/session-status (current-buffer))))
         (unless (eq status 'idle)
-          (user-error "Session %s is %s" (buffer-name) status))))
+          (user-error "Session %s is %s" (buffer-name) status)))
+      (when from
+        (setq input (format "%sFrom %s: %s"
+                            acpe--delivered-prefix from input))))
     (let* ((proc (or (get-buffer-process (current-buffer))
                      (user-error "No process in %s" (buffer-name))))
            (draft (delete-and-extract-region (process-mark proc)
