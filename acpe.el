@@ -444,6 +444,26 @@ TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
   "`acpe-prompt-mode' marker for `overlay-arrow-variable-list'.")
 
 
+;;; Undo
+
+(defun acpe--undo-shift (offset)
+  "Move all positions in `buffer-undo-list' by OFFSET."
+  ;; In place, as `pending-undo-list' shares it
+  (cl-loop for cell on buffer-undo-list
+           do (setcar cell (undo-adjust-elt (car cell)
+                                            `((1 . ,(- offset)))))))
+
+(defmacro acpe--with-output (&rest body)
+  "Run BODY, which changes output above the input, without recording undo."
+  (declare (indent 0) (debug t))
+  (cl-with-gensyms (size)
+    `(let ((,size (buffer-size)))
+       (prog1 (let ((inhibit-read-only t)
+                    (buffer-undo-list t))
+                ,@body)
+         (acpe--undo-shift (- (buffer-size) ,size))))))
+
+
 ;;; Inbound notifications
 
 (defun acpe--update-permission-queue-positions (conn)
@@ -534,7 +554,7 @@ TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
              ;; Show it as output, without the input prompt
              (when (and (acpe--fold-delivered start acpe--output-end)
                         (get-text-property (1- start) 'acpe-replay-prompt))
-               (let ((inhibit-read-only t))
+               (acpe--with-output
                  (delete-region (previous-single-property-change
                                  start 'acpe-replay-prompt)
                                 start)))))))
@@ -799,12 +819,12 @@ Trailing whitespace is replaced by SUFFIX right away.  The text is
 replaced by its rendering once that is done, unless it has changed,
 taking on the text properties it has at its start by then."
   (let* ((text (string-trim-right (buffer-substring-no-properties start end)))
-         (props (text-properties-at start))
-         (inhibit-read-only t))
-    (save-excursion
-      (goto-char (+ start (length text)))
-      (delete-region (point) end)
-      (insert (apply #'propertize (or suffix "") props)))
+         (props (text-properties-at start)))
+    (acpe--with-output
+      (save-excursion
+        (goto-char (+ start (length text)))
+        (delete-region (point) end)
+        (insert (apply #'propertize (or suffix "") props))))
     (when (and acpe-markdown-command (not (string-empty-p text)))
       (let ((start (copy-marker start t))
             (end (copy-marker (+ start (length text)))))
@@ -815,15 +835,15 @@ taking on the text properties it has at its start by then."
                        (buffer (marker-buffer start)))
              (with-current-buffer buffer
                (when (equal text (buffer-substring-no-properties start end))
-                 (let ((rendered (string-trim-right rendered))
-                       (inhibit-read-only t))
+                 (let ((rendered (string-trim-right rendered)))
                    (acpe--put-keymap rendered acpe--message-map)
                    (add-text-properties 0 (length rendered)
                                         (text-properties-at start) rendered)
-                   (save-excursion
-                     (goto-char start)
-                     (insert rendered)
-                     (delete-region (point) end))))))
+                   (acpe--with-output
+                     (save-excursion
+                       (goto-char start)
+                       (insert rendered)
+                       (delete-region (point) end)))))))
            (set-marker start nil)
            (set-marker end nil)))))))
 
@@ -850,17 +870,17 @@ With FINAL, render all of it."
                            acpe--output-end
                          (acpe--markdown-block-end start acpe--output-end)))
                   ((not (string-blank-p
-                         (buffer-substring-no-properties start end))))
-                  (inhibit-read-only t))
-        (remove-text-properties start end '(acpe-message-raw nil))
-        (acpe--render-markdown-region start end (if final "\n" "\n\n"))))))
+                         (buffer-substring-no-properties start end)))))
+        (acpe--with-output
+          (remove-text-properties start end '(acpe-message-raw nil))
+          (acpe--render-markdown-region start end (if final "\n" "\n\n")))))))
 
 (defun acpe--flush-message-chunks (conn)
   "Flush and render pending message chunks for CONN."
   (acpe--render-message-chunks conn t)
   (when (acpe--output-end-get conn 'acpe-message-chunk)
     (with-current-buffer (acpe--output-buffer conn)
-      (let ((inhibit-read-only t))
+      (acpe--with-output
         (remove-text-properties
          (previous-single-property-change acpe--output-end 'acpe-message-chunk)
          acpe--output-end '(acpe-message-chunk nil acpe-message-raw nil))))))
@@ -999,11 +1019,11 @@ Return the tool call's updated data, or nil if it is not in the buffer."
                                   (get-text-property
                                    start 'acpe-tool-call-data))))
           (let* ((rendered (acpe--render-tool-call-line
-                            data (acpe--detail-shown start end)))
-                 (inhibit-read-only t))
-            (delete-region start end)
-            (goto-char start)
-            (insert rendered))
+                            data (acpe--detail-shown start end))))
+            (acpe--with-output
+              (delete-region start end)
+              (goto-char start)
+              (insert rendered)))
           data)))))
 
 (defun acpe--insert-tool-call (conn update)
@@ -1109,7 +1129,9 @@ with the prefix."
                                   "\\(?:From \\)?acpe:\\([^ :]+\\)")
                           text)
                          (match-string 1 text)))
-           (inhibit-read-only t))
+           (inhibit-read-only t)
+           ;; Only text properties change, so there is nothing to shift
+           (buffer-undo-list t))
       ;; Indented like a tool call, without changing the text
       (add-text-properties beg end `( font-lock-face shadow
                                       line-prefix ,indent
@@ -1150,7 +1172,7 @@ Show it as output rather than as input, leaving any draft alone."
     (save-excursion
       (goto-char acpe--output-end)
       (unless (eq (char-after) ?\n)
-        (let ((inhibit-read-only t))
+        (acpe--with-output
           (insert "\n"))
         (set-marker acpe--output-end (1- (point)))
         (when comint-last-prompt
@@ -1203,13 +1225,14 @@ DETAILS is markdown left for `acpe--render-markdown-region'."
                  (details (buffer-substring-no-properties
                            text-start acpe--output-end))
                  (rendered (acpe--render-thought-line
-                            details (acpe--detail-shown start acpe--output-end)))
-                 (inhibit-read-only t))
-            (delete-region start acpe--output-end)
-            (goto-char start)
-            (insert rendered)
-            (acpe--render-markdown-region (- (point) (length details))
-                                          (point) "\n")))))))
+                            details
+                            (acpe--detail-shown start acpe--output-end))))
+            (acpe--with-output
+              (delete-region start acpe--output-end)
+              (goto-char start)
+              (insert rendered)
+              (acpe--render-markdown-region (- (point) (length details))
+                                            (point) "\n"))))))))
 
 (defun acpe--foldable-pos ()
   "Return a position of a thought or tool call on the current line, or nil."
@@ -1228,7 +1251,8 @@ then the output of a tool call, before hiding them all again."
                                               (point-max))))
       (let* ((parts (acpe--detail-parts start end))
              (hidden (seq-filter (lambda (part) (invisible-p (car part)))
-                                 parts)))
+                                 parts))
+             (buffer-undo-list t))
         (cl-flet ((fold-part (part fold)
                     (put-text-property (car part) (cdr part) 'invisible
                                        (when fold 'acpe-detail))))
@@ -1804,7 +1828,7 @@ Return the new session buffer."
     (with-current-buffer (acpe nil t conn)
       (when transcript
         ;; Replace welcome text with transcript
-        (let ((inhibit-read-only t))
+        (acpe--with-output
           (delete-region (point-min) acpe--output-end))
         (acpe--prompt-insert acpe--connection transcript))
       (when input-ring
@@ -2230,7 +2254,9 @@ project."
       (comint-output-filter proc acpe--input-prompt)
       (when comint-last-prompt
         (setq acpe--output-end
-              (copy-marker (car comint-last-prompt) t))))))
+              (copy-marker (car comint-last-prompt) t)))
+      ;; The first input prompt is not input
+      (setq buffer-undo-list nil))))
 
 (defun acpe--prompt-input-sender (_proc input)
   "Comint input-sender; dispatch INPUT for the current connection."
@@ -2251,7 +2277,7 @@ project."
   (when-let* ((buffer (acpe--output-buffer conn))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
-      (let ((inhibit-read-only t))
+      (acpe--with-output
         (save-excursion
           (goto-char (or acpe--output-end (point-max)))
           (apply #'insert args))
@@ -2272,7 +2298,9 @@ project."
         (if acpe--output-end
             (set-marker acpe--output-end (1- (car comint-last-prompt)))
           (setq acpe--output-end
-                (copy-marker (1- (car comint-last-prompt)) t)))))))
+                (copy-marker (1- (car comint-last-prompt)) t))))
+      ;; What was sent is output from now on
+      (setq buffer-undo-list nil))))
 
 (defun acpe--make-prompt-buffer (conn)
   "Create the prompt buffer for CONN and return it."
