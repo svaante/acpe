@@ -81,6 +81,14 @@ acpe then speaks instead."
   "File where acpe stores known session IDs for later resume."
   :type 'file)
 
+(defcustom acpe-session-store-functions '(acpe-tramp-session-stores)
+  "Functions returning more session stores to list sessions from.
+Each is called with no arguments and returns a list of files, such
+as the stores of other hosts.  Sessions in them can be resumed, and
+are saved back to the store on the host of their directory."
+  :type 'hook
+  :options '(acpe-tramp-session-stores))
+
 (defcustom acpe-scratch-directory temporary-file-directory
   "Working directory used for scratch ACP sessions."
   :type 'directory)
@@ -1398,9 +1406,6 @@ or rejects the request, is asked again in ACP v1."
                           (plist-get meter :usedPercent))))
           (setq meter m))))))
 
-(declare-function tramp-list-connections "tramp-cache")
-(declare-function tramp-make-tramp-file-name "tramp")
-
 (defun acpe--session-store-file (&optional directory)
   "Return the session store for sessions in DIRECTORY.
 That is `acpe-session-store-file', or for a remote DIRECTORY the file
@@ -1411,15 +1416,10 @@ there at the same place relative to the home directory."
     acpe-session-store-file))
 
 (defun acpe--session-store-files ()
-  "Return the session stores here and on open TRAMP connections.
-Connections are not opened, so this never asks for a password."
+  "Return `acpe-session-store-file' and the other session stores.
+Those are from `acpe-session-store-functions'."
   (cons acpe-session-store-file
-        (and (featurep 'tramp)
-             (cl-loop for vec in (tramp-list-connections)
-                      for file = (acpe--session-store-file
-                                  (tramp-make-tramp-file-name vec "/"))
-                      when (file-remote-p file nil t)
-                      collect file))))
+        (apply #'append (mapcar #'funcall acpe-session-store-functions))))
 
 (defun acpe--session-store-read (&optional file)
   "Return the stored session registry in FILE.
@@ -1438,7 +1438,12 @@ directories of records in remote files are remote file names."
       (when (file-exists-p file)
         (condition-case err
             (let ((records (with-temp-buffer
-                             (insert-file-contents file)
+                             (if (not (file-remote-p file))
+                                 (insert-file-contents file)
+                               ;; Not "Inserting" on every remote read
+                               (let ((inhibit-message t)
+                                     (message-log-max nil))
+                                 (insert-file-contents file)))
                              (read (current-buffer)))))
               (if-let* ((remote (file-remote-p file)))
                   (mapcar (lambda (record)
