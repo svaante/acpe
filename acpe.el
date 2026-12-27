@@ -617,6 +617,15 @@ TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
 
 ;;; Output rendering
 
+(defvar-keymap acpe--link-keymap
+  :doc "Keymap on links, `shr-map' moving between all buttons."
+  :parent shr-map
+  "TAB" #'forward-button)
+
+(defvar-keymap acpe--message-map
+  :doc "Keymap on rendered messages, moving between all buttons."
+  "TAB" #'forward-button)
+
 (defun acpe--fill-width (&optional buffer)
   "Return the number of columns to fill text in BUFFER to.
 As shr does, that is `shr-width', or the width of the window showing
@@ -675,6 +684,9 @@ The language is a class on it, as pandoc writes it."
       (when-let* ((face (get-text-property pos 'face)))
         (put-text-property pos next 'font-lock-face face))
       (goto-char next)))
+  ;; Let TAB on links move to thoughts and tool calls too
+  (alter-text-property (point-min) (point-max) 'keymap
+                       (lambda (map) (if (eq map shr-map) acpe--link-keymap map)))
   (buffer-string))
 
 (defun acpe--render-markdown (text)
@@ -783,6 +795,7 @@ taking on the text properties it has at its start by then."
                (when (equal text (buffer-substring-no-properties start end))
                  (let ((rendered (string-trim-right rendered))
                        (inhibit-read-only t))
+                   (acpe--put-keymap rendered acpe--message-map)
                    (add-text-properties 0 (length rendered)
                                         (text-properties-at start) rendered)
                    (save-excursion
@@ -875,19 +888,23 @@ rather than their data."
        output "\n")
     (format "%s" output)))
 
-(defun acpe--put-detail-map (string)
-  "Put `acpe--detail-map' on STRING where it has no other keymap.
-Return STRING."
+(defun acpe--put-keymap (string map)
+  "Put MAP on STRING where it has no other keymap."
   (let ((pos 0))
     (while (< pos (length string))
       (let ((next (next-single-property-change pos 'keymap string
                                                (length string))))
         (unless (get-text-property pos 'keymap string)
-          (put-text-property pos next 'keymap acpe--detail-map string))
-        (setq pos next)))
-    ;; Sticky so that the keymap applies at the end of the line
-    (put-text-property 0 (length string) 'rear-nonsticky nil string)
-    string))
+          (put-text-property pos next 'keymap map string))
+        (setq pos next)))))
+
+(defun acpe--put-detail-map (string)
+  "Put `acpe--detail-map' on STRING where it has no other keymap.
+Return STRING."
+  (acpe--put-keymap string acpe--detail-map)
+  ;; Sticky so that the keymap applies at the end of the line
+  (put-text-property 0 (length string) 'rear-nonsticky nil string)
+  string)
 
 (defconst acpe--tool-call-indent 4
   "Number of columns tool call lines are indented by.")
@@ -2063,12 +2080,12 @@ project."
 (defvar-keymap acpe-prompt-mode-map
   :doc "Keymap for `acpe-prompt-mode'."
   "S-<return>" #'newline
+  "<backtab>"  #'backward-button
   "C-c C-c"    #'acpe-accept
   "C-c C-k"    #'acpe-cancel
   "C-c k"      #'acpe-restart
   "C-c f"      #'acpe-fork
   "C-c r"      #'acpe-rename
-  "TAB"        #'acpe-toggle-detail-at-point
   "C-c m"      #'acpe-mode-next
   "C-c M"      #'acpe-mode-previous)
 
