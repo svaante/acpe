@@ -736,18 +736,20 @@ The language is a class on it, as pandoc writes it."
   (buffer-string))
 
 (defun acpe--render-markdown (text)
-  "Render TEXT as markdown, returning a propertized string."
+  "Render TEXT as markdown, returning a propertized string.
+It is filled to `acpe--fill-width' for the current buffer."
   (if (not acpe-markdown-command)
       text
     (condition-case _
-        (with-temp-buffer
-          (insert text)
-          (let ((args (split-string-and-unquote acpe-markdown-command))
-                (default-directory temporary-file-directory))
-            (apply #'call-process-region
-                   (point-min) (point-max)
-                   (car args) t t nil (cdr args)))
-          (acpe--render-html))
+        (let ((shr-width (acpe--fill-width)))
+          (with-temp-buffer
+            (insert text)
+            (let ((args (split-string-and-unquote acpe-markdown-command))
+                  (default-directory temporary-file-directory))
+              (apply #'call-process-region
+                     (point-min) (point-max)
+                     (car args) t t nil (cdr args)))
+            (acpe--render-html)))
       (error text))))
 
 (defvar acpe--markdown-queue nil
