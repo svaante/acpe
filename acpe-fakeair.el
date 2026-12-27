@@ -29,8 +29,9 @@
 ;; prompt it expects you to send next, to clients that declare
 ;; `_meta.jetbrains.air' at initialize, so `acpe-fakeair-mode' declares
 ;; it.  The suggestion is shown as gray text after the input while the
-;; input is a prefix of it, and TAB fills in the rest.  Only sessions
-;; started after enabling the mode get suggestions.
+;; input is a prefix of it, and TAB fills in the rest.  The mode is on
+;; once acpe is loaded.  Only sessions started while it is on get
+;; suggestions.
 
 ;;; Code:
 
@@ -132,6 +133,10 @@ gray text after the input; \\`TAB' fills it in."
         (add-hook 'acpe-finished-hook #'acpe-fakeair--refresh-conn))
     (remove-hook 'acpe-prompt-mode-hook #'acpe-fakeair--setup)
     (remove-hook 'acpe-finished-hook #'acpe-fakeair--refresh-conn)))
+
+;;;###autoload
+(with-eval-after-load 'acpe
+  (acpe-fakeair-mode))
 
 (provide 'acpe-fakeair)
 ;;; acpe-fakeair.el ends here
