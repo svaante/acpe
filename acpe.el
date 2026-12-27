@@ -1480,7 +1480,8 @@ Working directories in a remote FILE are written local to its host."
   "Return the command running the agent of CONN."
   (let ((proc (jsonrpc--process conn)))
     ;; A remote process runs the command in a shell
-    (or (process-get proc 'remote-command)
+    (or (process-get proc 'acpe-command)
+        (process-get proc 'remote-command)
         (process-command proc))))
 
 (defun acpe--session-save (conn)
@@ -2434,18 +2435,37 @@ for the current project."
                (let ((process-environment (acpe--process-environment
                                            conn-name working-dir))
                      ;; Run the agent on the host of a remote directory
-                     (default-directory working-dir))
-                 (make-process
-                  :name conn-name
-                  :command cmd-list
-                  :file-handler t
-                  :buffer (generate-new-buffer (format " *%s output*" conn-name))
-                  ;; Must match the buffer `jsonrpc-process-connection'
-                  ;; creates, otherwise it is killed along with the pipe
-                  :stderr (get-buffer-create (format "*%s stderr*" conn-name))
-                  :connection-type 'pipe
-                  :noquery t
-                  :coding 'utf-8-unix))))))
+                     (default-directory working-dir)
+                     (remote (file-remote-p working-dir))
+                     (output ""))
+                 (let ((proc
+                        (make-process
+                         :name conn-name
+                         ;; TRAMP's shell reads input sent before it
+                         ;; execs a pipe process, so it says when it has
+                         :command (if remote
+                                      `("sh" "-c" "echo acpe-ready; exec \"$@\""
+                                        "sh" ,@cmd-list)
+                                    cmd-list)
+                         :file-handler t
+                         :buffer (generate-new-buffer
+                                  (format " *%s output*" conn-name))
+                         ;; Must match the buffer `jsonrpc-process-connection'
+                         ;; creates, otherwise it is killed along with the pipe
+                         :stderr (get-buffer-create
+                                  (format "*%s stderr*" conn-name))
+                         :filter (lambda (_proc string)
+                                   (setq output (concat output string)))
+                         :connection-type 'pipe
+                         :noquery t
+                         :coding 'utf-8-unix)))
+                   (when remote
+                     (process-put proc 'acpe-command cmd-list)
+                     (with-timeout (jsonrpc-default-request-timeout)
+                       (while (and (process-live-p proc)
+                                   (not (string-search "acpe-ready\n" output)))
+                         (accept-process-output proc 0.1))))
+                   proc))))))
       (push conn acpe--connections)
       ;; Initialize and open session, then show buffer.
       (condition-case err
