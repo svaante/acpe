@@ -47,7 +47,28 @@
 (declare-function consult--async-pipeline "ext:consult")
 (declare-function consult--async-highlight "ext:consult")
 (declare-function consult--command-split "ext:consult")
-(declare-function consult--join-regexps "ext:consult")
+(declare-function consult--highlight-regexps "ext:consult")
+
+(defconst acpe-consult--ignored-flags
+  '("-F" "--fixed-strings" "-S" "--smart-case" "-v" "--invert-match"
+    "-x" "--line-regexp" "-w" "--word-regexp")
+  "Flags to rg that `acpe-consult--ripgrep-builder' does not pass on.
+They would apply to its pattern, not to the input.")
+
+(defun acpe-consult--flags (flags)
+  "Return FLAGS to rg without `acpe-consult--ignored-flags'.
+Also without patterns, given by -e or --regexp, which would match
+anywhere in a transcript."
+  (let (kept)
+    (while flags
+      (let ((flag (pop flags)))
+        (cond ((member flag '("-e" "--regexp")) (pop flags))
+              ((member flag acpe-consult--ignored-flags))
+              (t (push flag kept)))))
+    (nreverse kept)))
+
+(defvar acpe-consult--history nil
+  "History of input to `acpe-consult-ripgrep'.")
 
 (defun acpe-consult--ripgrep-builder (input)
   "Return the rg command line finding INPUT in transcript text.
@@ -61,38 +82,86 @@ a function highlighting the regexps."
                      (or (member "-i" flags) (member "--ignore-case" flags)
                          (let (case-fold-search)
                            (not (string-match-p "[[:upper:]]" arg))))))
+               (fixed (or (member "-F" flags) (member "--fixed-strings" flags)))
                (`(,regexps . ,highlight)
-                (consult--compile-regexp arg 'extended ignore-case))
-               (char "(?:[^\"\\\\]|\\\\.)"))
-    (when regexps
+                (if fixed
+                    (cons (list (replace-regexp-in-string
+                                 "[][\\.+*?(){}|^$#&~-]" "\\\\\\&" arg))
+                          (apply-partially #'consult--highlight-regexps
+                                           (list (regexp-quote arg))
+                                           ignore-case))
+                  (consult--compile-regexp arg 'extended ignore-case)))
+               ;; A character in a JSON string, escapes as one
+               (char "(?:[^\"\\\\]|\\\\u[[:xdigit:]]{4}|\\\\.)")
+               (match (acpe-consult--join-regexps regexps char)))
+    (unless (string-blank-p arg)
       (cons `("rg" ,(if ignore-case "--ignore-case" "--case-sensitive")
               ;; One hit per session, its first
               "--max-count=1"
               "--no-heading" "--line-number" "--only-matching"
-              "--replace" "$1" "--glob" "*.jsonl" "--glob" "!**/subagents/**"
-              ,@flags
+              "--replace" "$1$2" "--glob" "*.jsonl" "--glob" "!**/subagents/**"
+              ;; Not those that would apply to the pattern below
+              ,@(acpe-consult--flags flags)
               ;; Lines of messages start with parentUuid, unlike what
               ;; Claude Code sends to the API.  Only match in the text
               ;; of prompts and replies, not of tool results, and print
-              ;; the match with some context.
+              ;; the match with some context.  Not in text starting
+              ;; with <, after any line breaks, as reminders,
+              ;; notifications and buffer contents do, unless the match
+              ;; is at its start.
+              "-e"
               ,(concat "^\\{\"parentUuid\".*?"
                        "\"role\":\"(?:user|assistant)\",\"content\":"
-                       "(?:\\[\\{\"type\":\"text\",\"text\":)?\""
-                       char "*?(" char "{0,60}(?:"
-                       (consult--join-regexps regexps 'extended)
-                       ")" char "{0,60})")
+                       "(?:\\[(?:\\{\"type\":\"text\",\"text\":\""
+                       char "*\"\\},)*"
+                       "\\{\"type\":\"text\",\"text\":)?\""
+                       "(?:((?:" match ")" char "{0,60})"
+                       "|(?:\\\\n)*(?:[^<\"\\\\]|\\\\u[[:xdigit:]]{4}|\\\\[^n])"
+                       char "*?"
+                       "(" char "{0,60}(?:" match ")" char "{0,60}))")
               ,(expand-file-name acpe-consult-transcript-directory))
             highlight))))
 
+(defun acpe-consult--join-regexps (regexps char)
+  "Join REGEXPS for rg to match all of them, in any order.
+They are separated by CHAR, so that they match in the same JSON
+string.  As in `consult--join-regexps', at most three are used."
+  (cl-labels ((permutations (list)
+                (if (cdr list)
+                    (mapcan (lambda (x)
+                              (mapcar (lambda (rest) (cons x rest))
+                                      (permutations (remove x list))))
+                            list)
+                  (list list))))
+    (mapconcat (lambda (permutation)
+                 (mapconcat (lambda (regexp) (concat "(?:" regexp ")"))
+                            permutation (concat char "*?")))
+               (permutations (seq-take regexps 3))
+               "|")))
+
 (defun acpe-consult--unescape (text)
-  "Return JSON string TEXT unescaped, with line breaks and tabs as spaces."
+  "Return JSON string TEXT unescaped, with line breaks and tabs as spaces.
+A surrogate pair is one character, a lone surrogate none."
   (replace-regexp-in-string
-   "\\\\\\(u[[:xdigit:]]\\{4\\}\\|.\\)"
+   (concat "\\\\\\(?:u\\([dD][89abAB][[:xdigit:]]\\{2\\}\\)"
+           "\\\\u\\([dD][c-fC-F][[:xdigit:]]\\{2\\}\\)"
+           "\\|u\\([[:xdigit:]]\\{4\\}\\)\\|\\(.\\)\\)")
    (lambda (escape)
-     (pcase (aref escape 1)
-       ((or ?n ?r ?t) " ")
-       (?u (string (string-to-number (substring escape 2) 16)))
-       (char (string char))))
+     (cond
+      ((match-beginning 1)
+       (string (+ #x10000
+                  (ash (- (string-to-number (match-string 1 escape) 16)
+                          #xd800)
+                       10)
+                  (- (string-to-number (match-string 2 escape) 16)
+                     #xdc00))))
+      ((match-beginning 3)
+       (let ((code (string-to-number (match-string 3 escape) 16)))
+         (if (<= #xd800 code #xdfff) "" (string code))))
+      (t
+       (pcase (aref escape 1)
+         ((or ?n ?r ?t) " ")
+         (char (string char))))))
    text t t))
 
 (defun acpe-consult--ripgrep-format (sessions)
@@ -108,12 +177,16 @@ sessions are dropped."
       for session = (gethash id sessions)
       when session
       collect
-      (let ((text (substring line (match-end 0))))
+      (let ((text (acpe-consult--unescape (substring line (match-end 0)))))
+        ;; Regexps far apart in a text match all between them
+        (when (length> text 300)
+          (setq text (concat (substring text 0 140) " … "
+                             (substring text -140))))
         (propertize
          ;; The title is a prefix, as file names in `consult-grep',
          ;; so it can be matched and is hidden in its group
          (concat (car session) ":"
-                 (acpe-consult--unescape text)
+                 text
                  (propertize (concat " " id ":" (match-string 2 line))
                              'invisible t))
          'acpe-consult-id id
@@ -197,6 +270,7 @@ flags, such as \"-m 5\" for more hits per session."
           :prompt "Transcripts: "
           :lookup #'consult--lookup-member
           :require-match t
+          :history '(:input acpe-consult--history)
           :group #'consult--prefix-group
           :sort nil)))
     (acpe--session-visit (get-text-property 0 'acpe-consult-id candidate))))
