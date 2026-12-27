@@ -98,10 +98,11 @@
               (buffer (acpe--output-buffer conn))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
-      (setq acpe-fakeair--suggestion
-            (plist-get (seq-first (map-nested-elt
-                                   meta '(:promptSuggestions :suggestions)))
-                       :text))
+      (let ((suggestions (map-nested-elt
+                          meta '(:promptSuggestions :suggestions))))
+        (setq acpe-fakeair--suggestion
+              (and (not (seq-empty-p suggestions))
+                   (plist-get (seq-first suggestions) :text))))
       (acpe-fakeair--refresh))))
 
 (defun acpe-fakeair--refresh-conn (conn)

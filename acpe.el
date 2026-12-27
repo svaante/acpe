@@ -1259,9 +1259,12 @@ See `acpe-toggle-detail-at-point'."
   (let* ((patch (map-nested-elt diff '(:patch :text)))
          ;; An ACP v2 diff lists its changed files
          (path (or (plist-get diff :path)
-                   (plist-get (seq-first (plist-get diff :changes)) :path)))
+                   (seq-some (lambda (change) (plist-get change :path))
+                             (plist-get diff :changes))))
          (name (format "*acpe diff: %s*"
-                       (file-name-nondirectory path)))
+                       (file-name-nondirectory
+                        (or path (directory-file-name
+                                  (acpe--working-directory conn))))))
          (unified (or patch
                       (acpe--diff-string
                        (concat (or (plist-get diff :oldText) "") "\n")
