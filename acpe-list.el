@@ -24,7 +24,6 @@
 ;;   * M-x acpe-list to show all live sessions
 ;;   * C-u M-x acpe-list to also show stored sessions
 ;;   * s in the list to only show sessions in directories matching a regexp
-;;   * M-x acpe-occur to show matching prompts across open session buffers
 ;;
 ;; The list is a `next-error' buffer, like *grep*: M-g n and M-g p move
 ;; the overlay arrow to the next live session and display it.  Each M-x
@@ -301,41 +300,6 @@ OTHER-WINDOW-P says to use another window."
     (if other-window-p
         (pop-to-buffer (current-buffer) t)
       (switch-to-buffer (current-buffer)))))
-
-(defun acpe-list--prompt-p (pos)
-  "Return non-nil if POS is in a prompt the user or Emacs sent."
-  (or (eq (get-text-property pos 'font-lock-face) 'comint-highlight-input)
-      (get-text-property pos 'acpe-user-message)))
-
-(defun acpe-list--prompt-overlays (buffer)
-  "Return an overlay over each prompt in BUFFER."
-  (with-current-buffer buffer
-    (let ((pos (point-min))
-          overlays)
-      (while (< pos (point-max))
-        (if (not (acpe-list--prompt-p pos))
-            (setq pos (next-property-change pos nil (point-max)))
-          (let ((end pos))
-            (while (and (< end (point-max)) (acpe-list--prompt-p end))
-              (setq end (next-property-change end nil (point-max))))
-            (push (make-overlay pos end) overlays)
-            (setq pos end))))
-      (nreverse overlays))))
-
-;;;###autoload
-(defun acpe-occur (regexp &optional nlines)
-  "Show all prompts in open acpe session buffers matching REGEXP.
-Optional argument NLINES specifies the number of context lines to show
-with each match, as in `occur'.  Interactively, read REGEXP and NLINES
-with `occur-read-primary-args'."
-  (interactive (occur-read-primary-args))
-  (let ((bufs (match-buffers '(derived-mode . acpe-prompt-mode))))
-    (unless bufs
-      (user-error "No open acpe session buffers"))
-    ;; Like `occur' on a region, search only within the overlays; Occur
-    ;; deletes them when its buffer is killed
-    (occur-1 regexp nlines (mapcan #'acpe-list--prompt-overlays bufs)
-             "*acpe occur*")))
 
 (declare-function evil-make-overriding-map "ext:evil-core")
 
