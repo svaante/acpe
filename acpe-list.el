@@ -74,10 +74,16 @@ does, with DIR as its help echo."
       name)))
 
 (defun acpe--list-since (time &optional suffix)
-  "Return the time since TIME followed by SUFFIX, or \"\" if TIME is nil."
+  "Return the time since TIME followed by SUFFIX, or \"\" if TIME is nil.
+Only the largest unit is shown, the help echo has the rest."
   (if time
-      (concat (format-seconds "%Y, %D, %H, %M, %z%S" (float-time (time-since time)))
-              suffix)
+      (let ((seconds (float-time (time-since time))))
+        (propertize
+         (concat (car (split-string
+                       (format-seconds "%yy %dd %hh %mm %z%ss" seconds)))
+                 suffix)
+         'help-echo
+         (concat (format-seconds "%Y, %D, %H, %M, %z%S" seconds) suffix)))
     ""))
 
 (defun acpe--list-entries ()
@@ -161,8 +167,8 @@ ID of an entry is either a connection or a session store record."
 \\{acpe-list-mode-map}"
   (setq tabulated-list-format
         [("Status"    6 t)
-         ("Updated"   15 acpe--list-updated-less-p)
-         ("Age"       11 acpe--list-created-less-p)
+         ("Updated"   9 acpe--list-updated-less-p)
+         ("Age"       5 acpe--list-created-less-p)
          ("Directory" 20 t)
          ("Title"     50 t)
          ("Info"      0 t)])
