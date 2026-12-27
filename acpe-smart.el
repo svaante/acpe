@@ -66,17 +66,20 @@ Parking is forgotten once a new prompt starts a turn.")
 
 (defun acpe--smart-window (window anchor parked)
   "Scroll WINDOW to follow output or park it at ANCHOR.
+WINDOW is parked once the prompt does not fit below ANCHOR.
 PARKED is where windows were last parked, or nil; a window following
 the prompt is not parked at ANCHOR again if it is PARKED.  Return
 non-nil if WINDOW was parked."
   (when (or (eql (window-point window) parked)
             (and (>= (window-point window) acpe--output-end)
                  (not (eql anchor parked))))
-    (let ((height (window-body-height window t)))
-      (if (<= (cdr (window-text-pixel-size window anchor (point-max)
-                                           nil (1+ height)))
-              height)
+    (let ((start (window-start window)))
+      ;; Try ANCHOR, without forcing redisplay to start there
+      (set-window-start window anchor t)
+      (if (or (= anchor acpe--output-end)
+              (pos-visible-in-window-p (point-max) window))
           (progn
+            (set-window-start window start t)
             (when parked
               (set-window-point window (point-max)))
             nil)
