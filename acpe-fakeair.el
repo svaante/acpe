@@ -29,9 +29,9 @@
 ;; prompt it expects you to send next, to clients that declare
 ;; `_meta.jetbrains.air' at initialize, so `acpe-fakeair-mode' declares
 ;; it.  The suggestion is shown as gray text after the input while the
-;; input is a prefix of it, and TAB fills in the rest.  The mode is on
-;; once acpe is loaded.  Only sessions started while it is on get
-;; suggestions.
+;; input is a prefix of it, and TAB fills in the rest.  RET on an empty
+;; input sends the suggestion.  The mode is on once acpe is loaded.
+;; Only sessions started while it is on get suggestions.
 
 ;;; Code:
 
@@ -65,9 +65,21 @@
     (goto-char (point-max))
     (insert rest)))
 
+(defun acpe-fakeair-send-input ()
+  "Send the input, or the suggested prompt if the input is empty.
+With point before the input, do as `comint-send-input' does there."
+  (interactive)
+  (when (= (point) (point-max)
+           (process-mark (get-buffer-process (current-buffer))))
+    (acpe-fakeair-accept)
+    ;; Never send the same suggestion twice.
+    (setq acpe-fakeair--suggestion nil))
+  (comint-send-input))
+
 (defvar-keymap acpe-fakeair-active-mode-map
   :doc "Keymap active while a suggestion is shown."
-  "TAB" #'acpe-fakeair-accept)
+  "TAB" #'acpe-fakeair-accept
+  "<remap> <comint-send-input>" #'acpe-fakeair-send-input)
 
 (define-minor-mode acpe-fakeair-active-mode
   "On while a suggested prompt is shown after the input."
@@ -120,7 +132,8 @@
 (define-minor-mode acpe-fakeair-mode
   "Pass acpe off as JetBrains AIR to get prompt suggestions.
 Sessions started while on show the prompt the agent expects next as
-gray text after the input; \\`TAB' fills it in."
+gray text after the input; \\`TAB' fills it in and \\`RET' on an empty
+input sends it."
   :global t
   :group 'acpe
   (setq acpe-client-capabilities-meta
