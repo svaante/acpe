@@ -21,8 +21,9 @@
 
 ;; M-x acpe-consult-ripgrep searches the transcripts of acpe sessions,
 ;; live or stored, with rg as you type, like `consult-ripgrep', and
-;; visits the session of the hit, loading it if needed.  Hits are
-;; grouped by session title, the most recently used first.
+;; visits the session of the hit, loading it if needed.  There is one
+;; hit per session, its first, grouped by session title, the most
+;; recently used first.
 ;;
 ;; Transcripts are those Claude Code writes, one JSON object per line,
 ;; in files named after their session ID.  Only the text of prompts and
@@ -65,6 +66,8 @@ a function highlighting the regexps."
                (char "(?:[^\"\\\\]|\\\\.)"))
     (when regexps
       (cons `("rg" ,(if ignore-case "--ignore-case" "--case-sensitive")
+              ;; One hit per session, its first
+              "--max-count=1"
               "--no-heading" "--line-number" "--only-matching"
               "--replace" "$1" "--glob" "*.jsonl" "--glob" "!**/subagents/**"
               ,@flags
@@ -175,10 +178,10 @@ arrive, they are merged into those so far, which they replace."
 (defun acpe-consult-ripgrep ()
   "Visit an acpe session, live or stored, found by its transcript.
 Search the text of prompts and replies in
-`acpe-consult-transcript-directory' with rg as you type.  Hits are
-grouped by session, the most recently used first.  The input is as
+`acpe-consult-transcript-directory' with rg as you type.  There is
+one hit per session, the most recently used first.  The input is as
 for `consult-ripgrep', regexps optionally followed by \" -- \" and rg
-flags."
+flags, such as \"-m 5\" for more hits per session."
   (interactive)
   (require 'consult)
   (let ((candidate
