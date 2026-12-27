@@ -623,9 +623,46 @@ BUFFER up to `shr-max-width'."
             (or (get-buffer-window buffer t) (selected-window)))
            (or shr-max-width most-positive-fixnum))))
 
+(declare-function org-src-get-lang-mode "org-src" (lang))
+
+(defun acpe--code-mode (lang)
+  "Return the major mode for code in LANG, or nil.
+That is the mode of LANG's Org source blocks, see `org-src-lang-modes'.
+As LANG comes from the agent, it must be a major mode some file gets,
+not any function named LANG-mode."
+  (require 'org-src)
+  (let ((mode (org-src-get-lang-mode lang)))
+    (and (fboundp mode)
+         (or (rassq mode auto-mode-alist)
+             (rassq mode interpreter-mode-alist)
+             (rassq mode major-mode-remap-alist))
+         mode)))
+
+(defun acpe--shr-tag-pre (dom)
+  "Render the pre DOM, fontifying it in the mode of its language.
+The language is a class on it, as pandoc writes it."
+  (if-let* ((mode (cl-some #'acpe--code-mode
+                           (split-string (or (dom-attr dom 'class) ""))))
+            (code (condition-case nil
+                      (with-temp-buffer
+                        (insert (if (fboundp 'dom-inner-text)
+                                    (dom-inner-text dom)
+                                  (with-no-warnings (dom-texts dom ""))))
+                        ;; sh-mode says how it indents
+                        (let ((inhibit-message t)
+                              (message-log-max nil))
+                          (delay-mode-hooks (funcall mode)))
+                        (font-lock-ensure)
+                        (buffer-string))
+                    (error nil))))
+      (shr-tag-pre (dom-node 'pre nil code))
+    (shr-tag-pre dom)))
+
 (defun acpe--render-html ()
   "Render the HTML in the current buffer, returning a propertized string."
-  (shr-render-region (point-min) (point-max))
+  (let ((shr-external-rendering-functions
+         (cons '(pre . acpe--shr-tag-pre) shr-external-rendering-functions)))
+    (shr-render-region (point-min) (point-max)))
   (goto-char (point-min))
   ;; Move 'face properties to 'font-lock-face
   (while (< (point) (point-max))
