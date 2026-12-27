@@ -89,6 +89,14 @@ are saved back to the store on the host of their directory."
   :type 'hook
   :options '(acpe-tramp-session-stores))
 
+(defcustom acpe-running-session-functions '(acpe-nohup-sessions)
+  "Functions returning sessions whose agents run without this Emacs.
+Each is called with one argument and returns a list of records as in
+the session store, with a non-nil :running.  If the argument is nil it
+must return at once, with what it already knows."
+  :type 'hook
+  :options '(acpe-nohup-sessions))
+
 (defcustom acpe-scratch-directory temporary-file-directory
   "Working directory used for scratch ACP sessions."
   :type 'directory)
@@ -125,6 +133,13 @@ Called with the connection as argument."
   "Hook run when the agent requests permission to perform action.
 Called with the connection as argument."
   :type 'hook)
+
+(defcustom acpe-connection-class-functions '(acpe-nohup-class)
+  "Functions choosing the class of a new connection.
+Called with the working directory until one returns non-nil, the name
+of a class derived from `acpe-connection'."
+  :type 'hook
+  :options '(acpe-nohup-class))
 
 (defcustom acpe-prompt-mode-hook '(acpe-interop-setup)
   "Hook run when entering `acpe-prompt-mode'."
@@ -173,7 +188,7 @@ Account wide, so shared by all connections.")
     :accessor acpe--steering-p :initform nil
     :documentation "Non-nil if the agent accepts `_session/steering'.")
    (session-id
-    :accessor acpe--session-id :initform nil
+    :accessor acpe--session-id :initarg :session-id :initform nil
     :documentation "Current session identifier.")
    (initialized-p
     :accessor acpe--initialized-p :initform nil
@@ -271,6 +286,10 @@ sentinels would be lost.  TIME, FUNCTION and ARGS are as there."
     (prog1 (apply #'run-at-time time nil function args)
       (set-default-toplevel-value 'timer-list timer-list))))
 
+(cl-defgeneric acpe--line-received (_conn _line)
+  "Called when a complete LINE has arrived on CONN, before parsing it."
+  nil)
+
 (defun acpe--process-filter (proc string)
   "Newline-framed JSON process filter; parse STRING arriving on PROC."
   (when (buffer-live-p (process-buffer proc))
@@ -291,6 +310,7 @@ sentinels would be lost.  TIME, FUNCTION and ARGS are as there."
             (delete-region (point-min) end)
             (goto-char (point-min))
             (unless (string-blank-p line)
+              (acpe--line-received conn line)
               (condition-case err
                   (let ((msg (json-parse-string
                               line
@@ -306,6 +326,10 @@ sentinels would be lost.  TIME, FUNCTION and ARGS are as there."
                                  (with-temp-buffer
                                    (jsonrpc-connection-receive conn msg)))
                              msg))))))
+
+(cl-defgeneric acpe--send-string (conn string)
+  "Send STRING to the agent of CONN."
+  (process-send-string (jsonrpc--process conn) string))
 
 (cl-defmethod jsonrpc-connection-send ((conn acpe-connection)
                                        &rest args
@@ -338,7 +362,7 @@ sentinels would be lost.  TIME, FUNCTION and ARGS are as there."
                                  :null-object nil
                                  :false-object :json-false)))
       (setf (acpe--updated conn) (current-time))
-      (process-send-string (jsonrpc--process conn) (concat json "\n"))
+      (acpe--send-string conn (concat json "\n"))
       (jsonrpc--event conn 'client
                       :json json
                       :kind kind
@@ -1363,7 +1387,7 @@ See `acpe-toggle-detail-at-point'."
 
 ;;; Session
 
-(defun acpe--request (conn method params &optional callback)
+(cl-defgeneric acpe--request (conn method params &optional callback)
   "Send a request to agent CONN with METHOD and PARAMS.
 If CALLBACK is given, call it with (result error).  Otherwise block."
   (if callback
@@ -1459,19 +1483,35 @@ Those are from `acpe-session-store-functions'."
   (cons acpe-session-store-file
         (apply #'append (mapcar #'funcall acpe-session-store-functions))))
 
+(defun acpe--running-sessions (&optional refresh)
+  "Return the records from `acpe-running-session-functions'.
+REFRESH says to look for them again, which takes time."
+  (mapcan (lambda (fn) (copy-sequence (funcall fn refresh)))
+          acpe-running-session-functions))
+
 (defun acpe--session-store-read (&optional file)
   "Return the stored session registry in FILE.
 FILE defaults to `acpe-session-store-file'.  If it is t, return the
-records of all `acpe--session-store-files', latest first.  Working
-directories of records in remote files are remote file names."
+records of all `acpe--session-store-files' and running sessions, latest
+first.  Working directories of records in remote files are remote file
+names."
   (if (eq file t)
-      (cl-delete-duplicates
-       (sort (mapcan #'acpe--session-store-read (acpe--session-store-files))
-             (lambda (a b)
-               (> (or (plist-get a :updatedAt) 0)
-                  (or (plist-get b :updatedAt) 0))))
-       :key (lambda (record) (plist-get record :sessionId))
-       :test #'equal :from-end t)
+      (cl-flet ((id (record) (plist-get record :sessionId))
+                (later-p (a b) (> (or (plist-get a :updatedAt) 0)
+                                  (or (plist-get b :updatedAt) 0))))
+        (let ((running (acpe--running-sessions))
+              (stored (sort (mapcan #'acpe--session-store-read
+                                    (acpe--session-store-files))
+                            #'later-p)))
+          ;; A running session keeps what else is stored of it
+          (setq running
+                (mapcar (lambda (record)
+                          (append record (cl-find (id record) stored
+                                                  :key #'id :test #'equal)))
+                        running))
+          (sort (cl-delete-duplicates (append running stored)
+                                      :key #'id :test #'equal :from-end t)
+                #'later-p)))
     (let ((file (or file acpe-session-store-file)))
       (when (file-exists-p file)
         (condition-case err
@@ -1643,13 +1683,15 @@ history into it before responding."
                                           ,@(acpe--session-params conn))))
                 (options (append (plist-get result :configOptions) nil)))
       (setf (acpe--config-options conn) options))
-    (acpe--flush-thought-chunks conn)
-    (acpe--flush-message-chunks conn)
-    ;; Replayed output does not end with a newline, live output ends
-    ;; before the newline following the input
-    (with-current-buffer (acpe--output-buffer conn)
-      (unless (eq (char-before acpe--output-end) ?\n)
-        (acpe--prompt-insert conn "\n"))))
+    ;; A running agent may be in the middle of a message
+    (unless (acpe--busy-p conn)
+      (acpe--flush-thought-chunks conn)
+      (acpe--flush-message-chunks conn)
+      ;; Replayed output does not end with a newline, live output ends
+      ;; before the newline following the input
+      (with-current-buffer (acpe--output-buffer conn)
+        (unless (eq (char-before acpe--output-end) ?\n)
+          (acpe--prompt-insert conn "\n")))))
   (acpe--prompt-update-mode-line conn))
 
 (defun acpe--session-fork (conn source)
@@ -2097,8 +2139,11 @@ project."
   "Clean up after CONN shuts down."
   (setq acpe--connections (delq conn acpe--connections))
   (let* ((agent-proc (ignore-errors (jsonrpc--process conn)))
-         (status (and agent-proc (process-status agent-proc)))
-         (code (and agent-proc (process-exit-status agent-proc))))
+         ;; An agent that outlives ssh does not exit with the process
+         (exit (and agent-proc (process-get agent-proc 'acpe-exit-status)))
+         (status (if exit 'exit
+                   (and agent-proc (process-status agent-proc))))
+         (code (or exit (and agent-proc (process-exit-status agent-proc)))))
     (when (and (buffer-live-p (acpe--output-buffer conn))
                (or (eq status 'signal)
                    (and (eq status 'exit) code (not (zerop code)))))
@@ -2439,6 +2484,57 @@ project."
 (defvar tramp-use-ssh-controlmaster-options)
 (defvar tramp-ssh-controlmaster-options)
 
+(cl-defgeneric acpe--make-process (conn command &optional stderr)
+  "Return a new process running COMMAND, a list, for CONN.
+It runs on the host of the working directory of CONN.  STDERR is the
+buffer for its stderr, by default the one jsonrpc expects.  Until its
+filter is set the process collects output in its property
+`acpe-output'."
+  (let* ((name (jsonrpc-name conn))
+         (default-directory (acpe--working-directory conn))
+         (process-environment (acpe--process-environment
+                               name default-directory))
+         (remote (file-remote-p default-directory)))
+    (when remote (require 'tramp-sh))
+    (let* (;; Sharing an ssh connection with TRAMP's own deadlocks it
+           ;; when TRAMP is used while the agent writes a lot.  Without
+           ;; keepalives ssh does not notice a lost network.
+           (tramp-use-ssh-controlmaster-options t)
+           (tramp-ssh-controlmaster-options
+            (concat "-o ControlMaster=no -o ControlPath=none"
+                    " -o ServerAliveInterval=15 -o ServerAliveCountMax=3"))
+           (proc
+            (make-process
+             :name name
+             ;; TRAMP's shell reads input sent before it execs a pipe
+             ;; process, so it says when it has
+             :command (if remote
+                          `("sh" "-c" "echo acpe-ready; exec \"$@\""
+                            "sh" ,@command)
+                        command)
+             :file-handler t
+             :buffer (generate-new-buffer (format " *%s output*" name))
+             ;; Must match the buffer `jsonrpc-process-connection'
+             ;; creates, otherwise it is killed along with the pipe
+             :stderr (or stderr
+                         (get-buffer-create (format "*%s stderr*" name)))
+             :filter (lambda (proc string)
+                       (process-put proc 'acpe-output
+                                    (concat (process-get proc 'acpe-output)
+                                            string)))
+             :connection-type 'pipe
+             :noquery t
+             :coding 'utf-8-unix)))
+      (when remote
+        (process-put proc 'acpe-command command)
+        (with-timeout (jsonrpc-default-request-timeout)
+          (while (and (process-live-p proc)
+                      (not (string-search
+                            "acpe-ready\n"
+                            (or (process-get proc 'acpe-output) ""))))
+            (accept-process-output proc 0.1))))
+      proc)))
+
 ;;;###autoload
 (defun acpe (&optional existing skip-project session)
   "Start an ACP session using `acpe-command'.
@@ -2475,10 +2571,13 @@ for the current project."
                           (acpe--project-dir)))
            (conn
             (make-instance
-             'acpe-connection
+             (or (run-hook-with-args-until-success
+                  'acpe-connection-class-functions working-dir)
+                 'acpe-connection)
              :name conn-name
              :agent-name name
              :working-directory working-dir
+             :session-id (and (stringp session) session)
              :request-dispatcher
              (lambda (conn method params)
                (apply #'acpe-handle-request conn method (append params nil)))
@@ -2487,51 +2586,7 @@ for the current project."
                (apply #'acpe-handle-notification conn method (append params nil)))
              :on-shutdown #'acpe--on-shutdown
              :process
-             (lambda (_c)
-               (when (file-remote-p working-dir) (require 'tramp-sh))
-               (let ((process-environment (acpe--process-environment
-                                           conn-name working-dir))
-                     ;; Run the agent on the host of a remote directory
-                     (default-directory working-dir)
-                     (remote (file-remote-p working-dir))
-                     ;; Sharing an ssh connection with TRAMP's own
-                     ;; deadlocks it when TRAMP is used while the
-                     ;; agent writes a lot.  Without keepalives ssh
-                     ;; does not notice a lost network.
-                     (tramp-use-ssh-controlmaster-options t)
-                     (tramp-ssh-controlmaster-options
-                      (concat "-o ControlMaster=no -o ControlPath=none"
-                              " -o ServerAliveInterval=15"
-                              " -o ServerAliveCountMax=3"))
-                     (output ""))
-                 (let ((proc
-                        (make-process
-                         :name conn-name
-                         ;; TRAMP's shell reads input sent before it
-                         ;; execs a pipe process, so it says when it has
-                         :command (if remote
-                                      `("sh" "-c" "echo acpe-ready; exec \"$@\""
-                                        "sh" ,@cmd-list)
-                                    cmd-list)
-                         :file-handler t
-                         :buffer (generate-new-buffer
-                                  (format " *%s output*" conn-name))
-                         ;; Must match the buffer `jsonrpc-process-connection'
-                         ;; creates, otherwise it is killed along with the pipe
-                         :stderr (get-buffer-create
-                                  (format "*%s stderr*" conn-name))
-                         :filter (lambda (_proc string)
-                                   (setq output (concat output string)))
-                         :connection-type 'pipe
-                         :noquery t
-                         :coding 'utf-8-unix)))
-                   (when remote
-                     (process-put proc 'acpe-command cmd-list)
-                     (with-timeout (jsonrpc-default-request-timeout)
-                       (while (and (process-live-p proc)
-                                   (not (string-search "acpe-ready\n" output)))
-                         (accept-process-output proc 0.1))))
-                   proc))))))
+             (lambda (conn) (acpe--make-process conn cmd-list)))))
       (push conn acpe--connections)
       ;; Initialize and open session, then show buffer.
       (condition-case err

@@ -82,7 +82,8 @@ does, with DIR as its help echo."
 
 (defun acpe--list-entries ()
   "Return `tabulated-list-entries' for all live connections.
-With `acpe-list--show-inactive', also include stored sessions.  With
+Include sessions known to run without a connection to this Emacs, and
+with `acpe-list--show-inactive' also stored sessions.  With
 `acpe-list--directory-regexp', only those in a matching directory.  The
 ID of an entry is either a connection or a session store record."
   (cl-remove-if-not
@@ -107,23 +108,27 @@ ID of an entry is either a connection or a session store record."
                (acpe--session-id conn))
               (string-join (map-values (acpe-info conn)) " "))))
      acpe--connections)
-    (when acpe-list--show-inactive
-      (cl-loop
-       with live = (mapcar #'acpe--session-id acpe--connections)
-       for record in (take acpe-list-max-entries (acpe--session-store-read t))
-       for title = (plist-get record :firstPrompt)
-       for prompt = (plist-get record :lastPrompt)
-       unless (member (plist-get record :sessionId) live)
-       collect
-       (list record
-             (vector
-              (propertize "Off" 'font-lock-face 'shadow)
-              (acpe--list-since (plist-get record :updatedAt) " ago")
-              (acpe--list-since (plist-get record :createdAt))
-              (acpe--list-directory-name (plist-get record :workingDirectory))
-              (acpe--title-propertize (or title prompt "")
-                                      (plist-get record :sessionId))
-              (string-join (map-values (plist-get record :info)) " "))))))))
+    (cl-loop
+     with live = (mapcar #'acpe--session-id acpe--connections)
+     for record in (if acpe-list--show-inactive
+                       (take acpe-list-max-entries
+                             (acpe--session-store-read t))
+                     (acpe--running-sessions))
+     for title = (plist-get record :firstPrompt)
+     for prompt = (plist-get record :lastPrompt)
+     unless (member (plist-get record :sessionId) live)
+     collect
+     (list record
+           (vector
+            (if (plist-get record :running)
+                (propertize "Run" 'font-lock-face 'compilation-mode-line-run)
+              (propertize "Off" 'font-lock-face 'shadow))
+            (acpe--list-since (plist-get record :updatedAt) " ago")
+            (acpe--list-since (plist-get record :createdAt))
+            (acpe--list-directory-name (plist-get record :workingDirectory))
+            (acpe--title-propertize (or title prompt "")
+                                    (plist-get record :sessionId))
+            (string-join (map-values (plist-get record :info)) " ")))))))
 
 (defun acpe--list-updated (id)
   "Return the last update time of list entry ID."
@@ -297,7 +302,8 @@ An empty REGEXP lists sessions in all directories again."
 (defun acpe-list (&optional show-inactive other-window-p)
   "Display a list of all active acpe sessions.
 With prefix argument SHOW-INACTIVE, also list stored sessions without a
-live connection, across all directories.
+live connection, across all directories, and look for agents running on
+connected hosts.
 OTHER-WINDOW-P says to use another window."
   (interactive "P")
   (with-current-buffer (get-buffer-create "*acpe list*")
@@ -307,6 +313,8 @@ OTHER-WINDOW-P says to use another window."
           acpe--list-next-error-last nil
           acpe-list--directory-regexp nil
           mode-line-process nil)
+    (when show-inactive
+      (acpe--running-sessions t))
     (revert-buffer)
     (setq next-error-last-buffer (current-buffer))
     (if other-window-p
