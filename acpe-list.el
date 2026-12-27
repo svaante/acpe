@@ -64,6 +64,13 @@
       (acpe--working-directory id)
     (plist-get id :workingDirectory)))
 
+(defun acpe--list-since (time &optional suffix)
+  "Return the time since TIME followed by SUFFIX, or \"\" if TIME is nil."
+  (if time
+      (concat (format-seconds "%Y, %D, %H, %M, %z%S" (float-time (time-since time)))
+              suffix)
+    ""))
+
 (defun acpe--list-entries ()
   "Return `tabulated-list-entries' for all live connections.
 With `acpe-list--show-inactive', also include stored sessions.  With
@@ -81,8 +88,8 @@ ID of an entry is either a connection or a session store record."
        (list conn
              (vector
               (acpe--list-status conn)
-              (format-seconds "%Y, %D, %H, %M, %z%S ago"
-                              (float-time (time-since (acpe--updated conn))))
+              (acpe--list-since (acpe--updated conn) " ago")
+              (acpe--list-since (acpe--created conn))
               (if-let* ((dir (acpe--working-directory conn)))
                   (file-name-nondirectory (directory-file-name dir))
                 "")
@@ -100,8 +107,8 @@ ID of an entry is either a connection or a session store record."
        (list record
              (vector
               (propertize "Off" 'font-lock-face 'shadow)
-              (format-seconds "%Y, %D, %H, %M, %z%S ago"
-                              (float-time (time-since (plist-get record :updatedAt))))
+              (acpe--list-since (plist-get record :updatedAt) " ago")
+              (acpe--list-since (plist-get record :createdAt))
               (file-name-nondirectory
                (directory-file-name (plist-get record :workingDirectory)))
               (or title prompt "")
@@ -116,6 +123,17 @@ ID of an entry is either a connection or a session store record."
 (defun acpe--list-updated-less-p (a b)
   "Return non-nil if entry A was updated more recently than entry B."
   (time-less-p (acpe--list-updated (car b)) (acpe--list-updated (car a))))
+
+(defun acpe--list-created (id)
+  "Return the creation time of list entry ID, or 0 if unknown."
+  (or (if (cl-typep id 'acpe-connection)
+          (acpe--created id)
+        (plist-get id :createdAt))
+      0))
+
+(defun acpe--list-created-less-p (a b)
+  "Return non-nil if entry A was created more recently than entry B."
+  (time-less-p (acpe--list-created (car b)) (acpe--list-created (car a))))
 
 (defvar-keymap acpe-list-mode-map
   :doc "Keymap for `acpe-list-mode'."
@@ -133,7 +151,8 @@ ID of an entry is either a connection or a session store record."
   (setq tabulated-list-format
         [("Status"    6 t)
          ("Updated"   15 acpe--list-updated-less-p)
-         ("Directory" 25 t)
+         ("Age"       11 acpe--list-created-less-p)
+         ("Directory" 20 t)
          ("Title"     50 t)
          ("Info"      0 t)])
   (setq tabulated-list-entries #'acpe--list-entries)

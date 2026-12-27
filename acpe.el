@@ -191,6 +191,9 @@ Called with the connection as argument."
    (updated
     :accessor acpe--updated :initform nil
     :documentation "Time of last message to or from the agent.")
+   (created
+    :accessor acpe--created :initform nil
+    :documentation "Time the session was created.")
    (info
     :accessor acpe-info :initform nil
     :documentation "Plist of information gathered about the session.
@@ -1374,6 +1377,8 @@ or rejects the request, is asked again in ACP v1."
                     :firstPrompt ,(acpe--title conn)
                     :lastPrompt ,(acpe--last-prompt conn)
                     :info ,(acpe-info conn)
+                    :createdAt ,(and (acpe--created conn)
+                                     (float-time (acpe--created conn)))
                     :updatedAt ,(float-time))))
     (acpe--session-store-write
      (cons record (cl-remove (acpe--session-id conn) records
@@ -1446,6 +1451,7 @@ CONN is the connection the session belongs to."
     (unless id
       (error "Session/new did not return a sessionId"))
     (setf (acpe--session-id conn) id
+          (acpe--created conn) (current-time)
           (acpe--config-options conn)
           (append (plist-get result :configOptions))))
   (acpe--prompt-update-mode-line conn))
@@ -1461,6 +1467,7 @@ history into it before responding."
           (acpe--config-options conn) (plist-get existing :configOptions)
           (acpe--title conn) (plist-get existing :firstPrompt)
           (acpe--last-prompt conn) (plist-get existing :lastPrompt)
+          (acpe--created conn) (plist-get existing :createdAt)
           (acpe-info conn) (plist-get existing :info))
     (acpe--make-prompt-buffer conn)
     ;; ACP v2 resumes a session, replaying its history if asked to
@@ -1494,6 +1501,7 @@ history into it before responding."
     (unless id
       (error "Session/fork did not return a sessionId"))
     (setf (acpe--session-id conn) id
+          (acpe--created conn) (current-time)
           (acpe--config-options conn)
           (or (append (plist-get result :configOptions) nil)
               (acpe--config-options source))
