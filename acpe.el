@@ -263,6 +263,14 @@ of ACP v1 and v2."
   (when-let* ((proc (ignore-errors (jsonrpc--process conn))))
     (set-process-filter proc #'acpe--process-filter)))
 
+(defun acpe--run-at-time (time function &rest args)
+  "Like `run-at-time' without REPEAT, also while TRAMP waits.
+TRAMP binds `timer-list' then, so timers made by process filters and
+sentinels would be lost.  TIME, FUNCTION and ARGS are as there."
+  (let ((timer-list (default-toplevel-value 'timer-list)))
+    (prog1 (apply #'run-at-time time nil function args)
+      (set-default-toplevel-value 'timer-list timer-list))))
+
 (defun acpe--process-filter (proc string)
   "Newline-framed JSON process filter; parse STRING arriving on PROC."
   (when (buffer-live-p (process-buffer proc))
@@ -294,10 +302,10 @@ of ACP v1 and v2."
                  (message "[acpe] JSON parse error: %s" (cdr err)))))))
         (set-marker (process-mark proc) (point-max))
         (dolist (msg (nreverse messages))
-          (run-at-time 0 nil (lambda (msg)
-                               (with-temp-buffer
-                                 (jsonrpc-connection-receive conn msg)))
-                       msg))))))
+          (acpe--run-at-time 0 (lambda (msg)
+                                 (with-temp-buffer
+                                   (jsonrpc-connection-receive conn msg)))
+                             msg))))))
 
 (cl-defmethod jsonrpc-connection-send ((conn acpe-connection)
                                        &rest args
