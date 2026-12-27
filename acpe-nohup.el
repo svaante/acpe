@@ -222,12 +222,13 @@ err=$!
 cat <&3 >> \"$dir/in\" &
 in=$!
 echo $$ $in $out $err > \"$dir/client\"
-# Not before, when it could miss one that has just been started
-trap 'kill $in $out $err; exit' TERM
-[ -z \"$stopped\" ] || { kill $in $out $err; exit; }
+# Not before, when it could miss one that has just been started.  With
+# -9, as one that has not yet replaced the shell would trap TERM.
+trap 'exec 2>/dev/null; kill -9 $in $out $err; exit' TERM
+[ -z \"$stopped\" ] || { exec 2>/dev/null; kill -9 $in $out $err; exit; }
 wait $in
 exec 2>/dev/null
-kill $out $err
+kill -9 $out $err
 rm -f \"$dir/client\"
 [ \"$(tail -n 1 \"$dir/in\")\" = \"$quit\" ] && stop \"$dir\"
 "
