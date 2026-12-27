@@ -2437,6 +2437,7 @@ project."
 ;;; Entry point
 
 (defvar tramp-use-ssh-controlmaster-options)
+(defvar tramp-ssh-controlmaster-options)
 
 ;;;###autoload
 (defun acpe (&optional existing skip-project session)
@@ -2487,6 +2488,7 @@ for the current project."
              :on-shutdown #'acpe--on-shutdown
              :process
              (lambda (_c)
+               (when (file-remote-p working-dir) (require 'tramp-sh))
                (let ((process-environment (acpe--process-environment
                                            conn-name working-dir))
                      ;; Run the agent on the host of a remote directory
@@ -2494,9 +2496,13 @@ for the current project."
                      (remote (file-remote-p working-dir))
                      ;; Sharing an ssh connection with TRAMP's own
                      ;; deadlocks it when TRAMP is used while the
-                     ;; agent writes a lot
-                     (tramp-use-ssh-controlmaster-options
-                      (and (boundp 'tramp-use-connection-share) 'suppress))
+                     ;; agent writes a lot.  Without keepalives ssh
+                     ;; does not notice a lost network.
+                     (tramp-use-ssh-controlmaster-options t)
+                     (tramp-ssh-controlmaster-options
+                      (concat "-o ControlMaster=no -o ControlPath=none"
+                              " -o ServerAliveInterval=15"
+                              " -o ServerAliveCountMax=3"))
                      (output ""))
                  (let ((proc
                         (make-process
