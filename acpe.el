@@ -2383,6 +2383,8 @@ project."
 
 ;;; Entry point
 
+(defvar tramp-use-ssh-controlmaster-options)
+
 ;;;###autoload
 (defun acpe (&optional existing skip-project session)
   "Start an ACP session using `acpe-command'.
@@ -2437,6 +2439,11 @@ for the current project."
                      ;; Run the agent on the host of a remote directory
                      (default-directory working-dir)
                      (remote (file-remote-p working-dir))
+                     ;; Sharing an ssh connection with TRAMP's own
+                     ;; deadlocks it when TRAMP is used while the
+                     ;; agent writes a lot
+                     (tramp-use-ssh-controlmaster-options
+                      (and (boundp 'tramp-use-connection-share) 'suppress))
                      (output ""))
                  (let ((proc
                         (make-process
