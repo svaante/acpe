@@ -36,7 +36,7 @@
 (defcustom acpe-facepaint-faces
   '(font-lock-keyword-face font-lock-string-face font-lock-type-face
     font-lock-function-name-face font-lock-variable-name-face
-    font-lock-constant-face font-lock-builtin-face font-lock-warning-face
+    font-lock-constant-face font-lock-builtin-face
     font-lock-preprocessor-face)
   "Faces to show session titles in.
 Changing the number of faces changes which one a session gets."
