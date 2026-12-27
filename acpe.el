@@ -114,10 +114,10 @@ nil for none.  Nil values in the plist are sent as JSON null."
 Called with the connection as argument."
   :type 'hook)
 
-(defcustom acpe-output-hook '(acpe-smart-scroll)
+(defcustom acpe-output-hook '(acpe-smart)
   "Hook run in the prompt buffer after output is inserted."
   :type 'hook
-  :options '(acpe-smart-scroll))
+  :options '(acpe-smart))
 
 (defcustom acpe-permission-hook '(acpe-notify-permission
                                   acpe-waiting-stamp

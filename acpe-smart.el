@@ -1,4 +1,4 @@
-;;; acpe-smart-scroll.el --- Stop following acpe output at new text  -*- lexical-binding: t -*-
+;;; acpe-smart.el --- Stop following acpe output at new text  -*- lexical-binding: t -*-
 
 ;; Copyright (C) 2026 Free Software Foundation, Inc.
 
@@ -36,7 +36,7 @@
 
 (require 'acpe)
 
-(defun acpe--smart-scroll-anchor ()
+(defun acpe--smart-anchor ()
   "Return the start of output after the last tool call or user input."
   (save-excursion
     (goto-char
@@ -52,19 +52,19 @@
     (skip-chars-forward "\n" acpe--output-end)
     (point)))
 
-(defvar-local acpe--smart-scroll-parked nil
-  "Where smart scroll last left windows, or nil.
+(defvar-local acpe--smart-parked nil
+  "Where `acpe-smart' last left windows, or nil.
 A cons (TURN-START . MARKER), where TURN-START is `acpe--turn-start'
 when parked.  Windows that leave MARKER are not parked there again.
 Parking is forgotten once a new prompt starts a turn.")
 
-(defun acpe--smart-scroll-reset ()
+(defun acpe--smart-reset ()
   "Forget where windows showing the current buffer were parked."
-  (when acpe--smart-scroll-parked
-    (set-marker (cdr acpe--smart-scroll-parked) nil)
-    (setq acpe--smart-scroll-parked nil)))
+  (when acpe--smart-parked
+    (set-marker (cdr acpe--smart-parked) nil)
+    (setq acpe--smart-parked nil)))
 
-(defun acpe--smart-scroll-window (window anchor parked)
+(defun acpe--smart-window (window anchor parked)
   "Scroll WINDOW to follow output or park it at ANCHOR.
 PARKED is where windows were last parked, or nil; a window following
 the prompt is not parked at ANCHOR again if it is PARKED.  Return
@@ -85,7 +85,7 @@ non-nil if WINDOW was parked."
         t))))
 
 ;;;###autoload
-(defun acpe-smart-scroll ()
+(defun acpe-smart ()
   "Stop following output at the first text after the last tool call.
 Like `eshell-smart-initialize', windows following the prompt scroll
 along with output until that text reaches the top of the window,
@@ -95,8 +95,8 @@ parked again until the next tool call or user message.  If no window
 shows the buffer, it is shown in a temporary one, so point is left
 there when it is displayed.  For `acpe-output-hook'."
   (when-let* ((acpe--output-end)
-              (anchor (acpe--smart-scroll-anchor)))
-    (let* ((parked (when-let* ((cell acpe--smart-scroll-parked)
+              (anchor (acpe--smart-anchor)))
+    (let* ((parked (when-let* ((cell acpe--smart-parked)
                                ((eq (car cell) acpe--turn-start)))
                      (marker-position (cdr cell))))
            (windows (get-buffer-window-list nil nil t))
@@ -104,7 +104,7 @@ there when it is displayed.  For `acpe-output-hook'."
             (if windows
                 (let (parked-p)
                   (dolist (window windows parked-p)
-                    (when (acpe--smart-scroll-window window anchor parked)
+                    (when (acpe--smart-window window anchor parked)
                       (setq parked-p t))))
               (save-window-excursion
                 (let ((window (frame-first-window)))
@@ -112,13 +112,13 @@ there when it is displayed.  For `acpe-output-hook'."
                   (set-window-buffer window (current-buffer))
                   ;; Selected, so moving its point moves the buffer's
                   (with-selected-window window
-                    (acpe--smart-scroll-window window anchor parked)))))))
+                    (acpe--smart-window window anchor parked)))))))
       ;; Keep parking at ANCHOR, even if no window is there anymore
       (unless (and (not parked-p) (eql anchor parked))
-        (acpe--smart-scroll-reset)
+        (acpe--smart-reset)
         (when parked-p
-          (setq acpe--smart-scroll-parked
+          (setq acpe--smart-parked
                 (cons acpe--turn-start (copy-marker anchor))))))))
 
-(provide 'acpe-smart-scroll)
-;;; acpe-smart-scroll.el ends here
+(provide 'acpe-smart)
+;;; acpe-smart.el ends here
