@@ -102,7 +102,9 @@ ID of an entry is either a connection or a session store record."
               (if-let* ((dir (acpe--working-directory conn)))
                   (acpe--list-directory-name dir)
                 "")
-              (or (acpe--title conn) (acpe--last-prompt conn) "")
+              (acpe--title-propertize
+               (or (acpe--title conn) (acpe--last-prompt conn) "")
+               (acpe--session-id conn))
               (string-join (map-values (acpe-info conn)) " "))))
      acpe--connections)
     (when acpe-list--show-inactive
@@ -119,7 +121,8 @@ ID of an entry is either a connection or a session store record."
               (acpe--list-since (plist-get record :updatedAt) " ago")
               (acpe--list-since (plist-get record :createdAt))
               (acpe--list-directory-name (plist-get record :workingDirectory))
-              (or title prompt "")
+              (acpe--title-propertize (or title prompt "")
+                                      (plist-get record :sessionId))
               (string-join (map-values (plist-get record :info)) " "))))))))
 
 (defun acpe--list-updated (id)

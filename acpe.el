@@ -131,6 +131,12 @@ Called with the connection as argument."
   :type 'hook
   :options '(acpe-interop-setup))
 
+(defcustom acpe-title-face-function 'acpe-facepaint
+  "Function returning the face to show a session's title in.
+Called with the session ID, returns a face or nil for none.  Used in
+the header line and in `acpe-list', there also for stored sessions."
+  :type '(choice function (const :tag "None" nil)))
+
 
 ;;; Connection
 
@@ -1661,6 +1667,14 @@ history into it before responding."
     (acpe--session-save conn))
   (acpe--prompt-update-mode-line conn))
 
+(defun acpe--title-propertize (title session-id)
+  "Return TITLE in the face `acpe-title-face-function' has for SESSION-ID."
+  (if-let* ((session-id)
+            (acpe-title-face-function)
+            (face (funcall acpe-title-face-function session-id)))
+      (propertize title 'face face)
+    title))
+
 (defun acpe--prompt-update-mode-line (conn)
   "Force mode-line update in all buffers, after a change to CONN.
 Also show CONN's title and info in the header line, once it has
@@ -1674,9 +1688,12 @@ either."
         (setq header-line-format
               '("" header-line-indent
                 (:eval (string-replace
-                        "%" "%%" (or (and acpe--connection
-                                          (acpe--title acpe--connection))
-                                     "")))
+                        "%" "%%"
+                        (if-let* ((conn acpe--connection)
+                                  (title (acpe--title conn)))
+                            (acpe--title-propertize
+                             title (acpe--session-id conn))
+                          "")))
                 (:eval (and acpe--connection
                             (acpe-info acpe--connection)
                             (concat " " (string-replace
