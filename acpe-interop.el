@@ -43,10 +43,17 @@
   "Return a system prompt for CONN describing emacsclient.
 Extends `acpe-default-system-prompt' with the functions named
 acpe/NAME, unless emacsclient would reach another Emacs, see
-`server-name'.  Meant as the value of `acpe-system-prompt'."
+`server-name', or the agent runs on another host.  Meant as the
+value of `acpe-system-prompt'."
   (concat
    (acpe-default-system-prompt conn)
-   (pcase (acpe--server-status)
+   (pcase (if (file-remote-p (acpe--working-directory conn))
+              'remote
+            (acpe--server-status))
+     ('remote "
+
+Never run emacsclient: you run on another host than this Emacs, so it \
+would reach another Emacs or none.")
      ('other "
 
 Never run emacsclient: it would reach another Emacs, as one has the \

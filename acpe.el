@@ -1476,16 +1476,20 @@ Working directories in a remote FILE are written local to its host."
                (current-buffer))
         (insert "\n")))))
 
+(defun acpe--command (conn)
+  "Return the command running the agent of CONN."
+  (let ((proc (jsonrpc--process conn)))
+    ;; A remote process runs the command in a shell
+    (or (process-get proc 'remote-command)
+        (process-command proc))))
+
 (defun acpe--session-save (conn)
   "Persist SESSION-ID for CONN in the session store of its directory."
   (let* ((file (acpe--session-store-file (acpe--working-directory conn)))
          (records (or (acpe--session-store-read file) '()))
          (record `( :sessionId ,(acpe--session-id conn)
                     :agentName ,(acpe--agent-name conn)
-                    ;; A remote process runs the command in a shell
-                    :command ,(let ((proc (jsonrpc--process conn)))
-                                (or (process-get proc 'remote-command)
-                                    (process-command proc)))
+                    :command ,(acpe--command conn)
                     :workingDirectory ,(acpe--working-directory conn)
                     :configOptions ,(acpe--config-options conn)
                     ;; XXX Title is stored as :firstPrompt for compat
@@ -1522,11 +1526,14 @@ environment."
       (list (concat "EMACS_SOCKET_NAME="
                     (expand-file-name server-name server-socket-dir))))))
 
-(defun acpe--process-environment (name)
-  "Return `process-environment' for the agent process of connection NAME."
+(defun acpe--process-environment (name directory)
+  "Return `process-environment' for the agent process of connection NAME.
+It runs in DIRECTORY, where emacsclient cannot reach this Emacs if
+DIRECTORY is remote."
   (append (list (format "INSIDE_EMACS=%s,acpe" emacs-version)
                 (concat "ACPE_CONNECTION=" name))
-          (acpe--server-environment)
+          (unless (file-remote-p directory)
+            (acpe--server-environment))
           process-environment))
 
 (defun acpe-default-system-prompt (_conn)
@@ -1763,8 +1770,7 @@ running turn, and reports the end of the turn in a state_update."
 (defun acpe-restart (conn)
   "Start a new session on CONN, discarding the current context."
   (interactive (list (or acpe--connection (acpe--live-connection))))
-  (let* ((proc (jsonrpc--process conn))
-         (command (process-command proc)))
+  (let ((command (acpe--command conn)))
     (jsonrpc-shutdown conn)
     (while (jsonrpc-running-p conn)
       (accept-process-output nil 0.1))
@@ -1793,8 +1799,7 @@ Return the new session buffer."
          (input-ring (when (buffer-live-p source-buffer)
                        (buffer-local-value 'comint-input-ring source-buffer)))
          (default-directory (acpe--working-directory conn))
-         (acpe-command (combine-and-quote-strings
-                        (process-command (jsonrpc--process conn)))))
+         (acpe-command (combine-and-quote-strings (acpe--command conn))))
     (with-current-buffer (acpe nil t conn)
       (when transcript
         ;; Replace welcome text with transcript
@@ -2381,6 +2386,9 @@ project."
 (defun acpe (&optional existing skip-project session)
   "Start an ACP session using `acpe-command'.
 The working directory is the project root or `default-directory'.
+In a remote directory the agent runs on its host, through TRAMP; the
+TRAMP of Emacs before 29.3 cuts long lines to the agent, see
+`tramp-direct-async-process' to avoid that.
 EXISTING reuses a live connection instead of spawning a new process.
 SKIP-PROJECT non-nil uses `default-directory' instead of the project root.
 SESSION is a session ID to load or a connection to fork, otherwise a
@@ -2423,7 +2431,8 @@ for the current project."
              :on-shutdown #'acpe--on-shutdown
              :process
              (lambda (_c)
-               (let ((process-environment (acpe--process-environment conn-name))
+               (let ((process-environment (acpe--process-environment
+                                           conn-name working-dir))
                      ;; Run the agent on the host of a remote directory
                      (default-directory working-dir))
                  (make-process
@@ -2454,20 +2463,27 @@ for the current project."
             (pop-to-buffer (acpe--output-buffer conn)
                            '((display-buffer-reuse-window display-buffer-same-window))))
         (t
-         (jsonrpc-shutdown conn)
-         ;; An agent that exits on start says why on stderr, which a
-         ;; remote agent only delivers once it has shut down
-         (if-let* (((not (process-live-p (jsonrpc--process conn))))
-                   (buffer (jsonrpc-stderr-buffer conn))
-                   ((buffer-live-p buffer))
-                   (stderr (with-current-buffer buffer
-                             (goto-char (point-max))
-                             (forward-line -5)
-                             (string-trim (buffer-substring (point)
-                                                            (point-max)))))
-                   ((not (string-empty-p stderr))))
-             (error "%s: %s" (string-trim (error-message-string err)) stderr)
-           (signal (car err) (cdr err))))))))
+         ;; An agent that exits on start says why on stderr
+         (let ((exited (memq (process-status (jsonrpc--process conn))
+                             '(exit signal))))
+           (jsonrpc-shutdown conn)
+           (if-let* ((exited)
+                     (buffer (jsonrpc-stderr-buffer conn))
+                     ((buffer-live-p buffer))
+                     (stderr (progn
+                               ;; TRAMP relays remote stderr through a
+                               ;; process of its own
+                               (when-let* ((relay (get-buffer-process buffer)))
+                                 (while (accept-process-output relay 0.1)))
+                               (with-current-buffer buffer
+                                 (goto-char (point-max))
+                                 (forward-line -5)
+                                 (string-trim
+                                  (buffer-substring-no-properties
+                                   (point) (point-max))))))
+                     ((not (string-empty-p stderr))))
+               (error "%s: %s" (string-trim (error-message-string err)) stderr)
+             (signal (car err) (cdr err)))))))))
 
 ;;;###autoload
 (defun acpe-scratch (&optional existing)

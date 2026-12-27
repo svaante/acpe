@@ -104,8 +104,12 @@ the working directory, as worktrees of the same repository do."
                                  (process-file "git" nil t nil
                                                "rev-parse" "--git-common-dir"))
                                0)
-                      (file-name-as-directory
-                       (expand-file-name (string-trim (buffer-string)) dir)))))))
+                      (let ((common (string-trim (buffer-string))))
+                        (file-name-as-directory
+                         ;; An absolute name is local to the host of DIR
+                         (if (file-name-absolute-p common)
+                             (concat (file-remote-p dir) common)
+                           (expand-file-name common dir)))))))))
     (let ((working-dir (acpe--working-directory conn)))
       (or (file-in-directory-p dir working-dir)
           (when-let* ((common (common-dir working-dir)))
