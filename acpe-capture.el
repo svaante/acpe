@@ -54,6 +54,11 @@
 (defvar acpe--capture-history nil
   "Prompts sent from capture buffers, most recent first.")
 
+;; Autoloaded, as savehist drops saved variables it does not know of
+;;;###autoload
+(with-eval-after-load 'savehist
+  (add-to-list 'savehist-additional-variables 'acpe--capture-history))
+
 (defvar-local acpe--capture-history-index nil
   "Position in `acpe--capture-history', see `acpe-capture-previous-input'.")
 
