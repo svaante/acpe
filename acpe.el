@@ -132,6 +132,10 @@ Called with the connection as argument."
 (defvar acpe--connections nil
   "List of active ACP connections.")
 
+(defvar acpe--quota nil
+  "Pools of the account quota, from the last `quota/status' answer.
+Account wide, so shared by all connections.")
+
 (defvar-local acpe--connection nil
   "Buffer-local `acpe-connection' for prompt and control buffers.")
 
@@ -463,6 +467,11 @@ TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
     (with-current-buffer buffer
       (when (> acpe--output-end (point-min))
         (get-text-property (1- acpe--output-end) prop)))))
+
+(cl-defmethod acpe-handle-notification (_conn (_method (eql quota/status_update))
+                                        &key pools &allow-other-keys)
+  "Record the account quota POOLS."
+  (acpe--set-quota pools))
 
 (cl-defmethod acpe-handle-notification (conn (_method (eql session/update))
                                              &key sessionId update &allow-other-keys)
@@ -1361,7 +1370,28 @@ or rejects the request, is asked again in ACP v1."
           (and (eql version 1)
                (eq t (map-nested-elt result '(:_meta :steering :supported))))
           (acpe--initialized-p conn) t)
+    (when (plist-member (acpe--capabilities conn) :quota)
+      (acpe--request conn 'quota/status nil
+                     (lambda (result _error)
+                       (when result
+                         (acpe--set-quota (plist-get result :pools))))))
     result))
+
+(defun acpe--set-quota (pools)
+  "Set `acpe--quota' to POOLS and update all mode lines."
+  (setq acpe--quota (append pools nil))
+  (force-mode-line-update t))
+
+(defun acpe--quota-meter ()
+  "Return the meter of `acpe--quota' that is closest to its limit."
+  (let (meter)
+    (dolist (pool acpe--quota meter)
+      (seq-doseq (m (plist-get pool :meters))
+        (when (and (numberp (plist-get m :usedPercent))
+                   (or (null meter)
+                       (> (plist-get m :usedPercent)
+                          (plist-get meter :usedPercent))))
+          (setq meter m))))))
 
 (declare-function tramp-list-connections "tramp-cache")
 (declare-function tramp-make-tramp-file-name "tramp")
@@ -2274,7 +2304,29 @@ project."
                  (used (car usage))
                  (size (cdr usage))
                  ((not (zerop size))))
-              (format "/%d%%%%" (round (* 100.0 (/ (float used) size))))))
+              (propertize (format "/%d%%%%" (round (* 100.0 (/ (float used) size))))
+                          'help-echo (format "%d of %d context tokens used"
+                                             used size))))
+           (:eval
+            (when-let* ((meter (acpe--quota-meter)))
+              (propertize
+               (format "(%d%%%%)" (round (plist-get meter :usedPercent)))
+               'face (pcase (plist-get meter :status)
+                       ("warning" 'warning)
+                       ("exceeded" 'error))
+               'help-echo
+               (mapconcat
+                (lambda (m)
+                  (format "%s: %s%% used%s"
+                          (or (plist-get m :label) (plist-get m :meterId))
+                          (plist-get m :usedPercent)
+                          (if-let* ((reset (plist-get m :resetsAt)))
+                              (concat ", resets " reset)
+                            "")))
+                (seq-filter (lambda (m) (plist-get m :usedPercent))
+                            (seq-mapcat (lambda (p) (plist-get p :meters))
+                                        acpe--quota))
+                "\n"))))
            (:eval
             (when-let* ((busy (cl-remove-if-not
                                (lambda (conn)
