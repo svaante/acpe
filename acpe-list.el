@@ -63,6 +63,16 @@
       (acpe--working-directory id)
     (plist-get id :workingDirectory)))
 
+(defun acpe--list-directory-name (dir)
+  "Return the name DIR is shown with.
+A remote DIR is marked with a leading italic @ as `mode-line-remote'
+does, with DIR as its help echo."
+  (let ((name (file-name-nondirectory (directory-file-name dir))))
+    (if (file-remote-p dir)
+        (propertize (concat (propertize "@" 'font-lock-face 'italic) name)
+                    'help-echo (concat "Directory is remote: " dir))
+      name)))
+
 (defun acpe--list-since (time &optional suffix)
   "Return the time since TIME followed by SUFFIX, or \"\" if TIME is nil."
   (if time
@@ -90,7 +100,7 @@ ID of an entry is either a connection or a session store record."
               (acpe--list-since (acpe--updated conn) " ago")
               (acpe--list-since (acpe--created conn))
               (if-let* ((dir (acpe--working-directory conn)))
-                  (file-name-nondirectory (directory-file-name dir))
+                  (acpe--list-directory-name dir)
                 "")
               (or (acpe--title conn) (acpe--last-prompt conn) "")
               (string-join (map-values (acpe-info conn)) " "))))
@@ -98,7 +108,7 @@ ID of an entry is either a connection or a session store record."
     (when acpe-list--show-inactive
       (cl-loop
        with live = (mapcar #'acpe--session-id acpe--connections)
-       for record in (take acpe-list-max-entries (acpe--session-store-read))
+       for record in (take acpe-list-max-entries (acpe--session-store-read t))
        for title = (plist-get record :firstPrompt)
        for prompt = (plist-get record :lastPrompt)
        unless (member (plist-get record :sessionId) live)
@@ -108,8 +118,7 @@ ID of an entry is either a connection or a session store record."
               (propertize "Off" 'font-lock-face 'shadow)
               (acpe--list-since (plist-get record :updatedAt) " ago")
               (acpe--list-since (plist-get record :createdAt))
-              (file-name-nondirectory
-               (directory-file-name (plist-get record :workingDirectory)))
+              (acpe--list-directory-name (plist-get record :workingDirectory))
               (or title prompt "")
               (string-join (map-values (plist-get record :info)) " "))))))))
 

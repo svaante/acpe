@@ -1363,31 +1363,83 @@ or rejects the request, is asked again in ACP v1."
           (acpe--initialized-p conn) t)
     result))
 
-(defun acpe--session-store-read ()
-  "Return the stored session registry."
-  (when (file-exists-p acpe-session-store-file)
-    (condition-case err
-        (with-temp-buffer
-          (insert-file-contents acpe-session-store-file)
-          (read (current-buffer)))
-      (error
-       (message "[acpe] Could not read session store %s: %s"
-                acpe-session-store-file
-                (error-message-string err))
-       nil))))
+(declare-function tramp-list-connections "tramp-cache")
+(declare-function tramp-make-tramp-file-name "tramp")
 
-(defun acpe--session-store-write (records)
-  "Write session RECORDS to `acpe-session-store-file'."
-  (make-directory (file-name-directory acpe-session-store-file) t)
-  (with-temp-file acpe-session-store-file
-    (let ((print-length nil)
-          (print-level nil))
-      (prin1 records (current-buffer))
-      (insert "\n"))))
+(defun acpe--session-store-file (&optional directory)
+  "Return the session store for sessions in DIRECTORY.
+That is `acpe-session-store-file', or for a remote DIRECTORY the file
+there at the same place relative to the home directory."
+  (if-let* ((remote (and directory (file-remote-p directory))))
+      (concat (substring-no-properties remote) "~/"
+              (file-relative-name acpe-session-store-file "~"))
+    acpe-session-store-file))
+
+(defun acpe--session-store-files ()
+  "Return the session stores here and on open TRAMP connections.
+Connections are not opened, so this never asks for a password."
+  (cons acpe-session-store-file
+        (and (featurep 'tramp)
+             (cl-loop for vec in (tramp-list-connections)
+                      for file = (acpe--session-store-file
+                                  (tramp-make-tramp-file-name vec "/"))
+                      when (file-remote-p file nil t)
+                      collect file))))
+
+(defun acpe--session-store-read (&optional file)
+  "Return the stored session registry in FILE.
+FILE defaults to `acpe-session-store-file'.  If it is t, return the
+records of all `acpe--session-store-files', latest first.  Working
+directories of records in remote files are remote file names."
+  (if (eq file t)
+      (cl-delete-duplicates
+       (sort (mapcan #'acpe--session-store-read (acpe--session-store-files))
+             (lambda (a b)
+               (> (or (plist-get a :updatedAt) 0)
+                  (or (plist-get b :updatedAt) 0))))
+       :key (lambda (record) (plist-get record :sessionId))
+       :test #'equal :from-end t)
+    (let ((file (or file acpe-session-store-file)))
+      (when (file-exists-p file)
+        (condition-case err
+            (let ((records (with-temp-buffer
+                             (insert-file-contents file)
+                             (read (current-buffer)))))
+              (if-let* ((remote (file-remote-p file)))
+                  (mapcar (lambda (record)
+                            (plist-put (copy-sequence record) :workingDirectory
+                                       (concat (substring-no-properties remote)
+                                               (plist-get record
+                                                          :workingDirectory))))
+                          records)
+                records))
+          (error
+           (message "[acpe] Could not read session store %s: %s"
+                    file (error-message-string err))
+           nil))))))
+
+(defun acpe--session-store-write (records &optional file)
+  "Write session RECORDS to FILE, by default `acpe-session-store-file'.
+Working directories in a remote FILE are written local to its host."
+  (let ((file (or file acpe-session-store-file)))
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file
+      (let ((print-length nil)
+            (print-level nil))
+        (prin1 (if (file-remote-p file)
+                   (mapcar (lambda (record)
+                             (plist-put (copy-sequence record) :workingDirectory
+                                        (file-local-name
+                                         (plist-get record :workingDirectory))))
+                           records)
+                 records)
+               (current-buffer))
+        (insert "\n")))))
 
 (defun acpe--session-save (conn)
-  "Persist SESSION-ID for CONN in the local session store."
-  (let* ((records (or (acpe--session-store-read) '()))
+  "Persist SESSION-ID for CONN in the session store of its directory."
+  (let* ((file (acpe--session-store-file (acpe--working-directory conn)))
+         (records (or (acpe--session-store-read file) '()))
          (record `( :sessionId ,(acpe--session-id conn)
                     :agentName ,(acpe--agent-name conn)
                     :command ,(process-command (jsonrpc--process conn))
@@ -1403,7 +1455,8 @@ or rejects the request, is asked again in ACP v1."
     (acpe--session-store-write
      (cons record (cl-remove (acpe--session-id conn) records
                              :key (lambda (entry) (plist-get entry :sessionId))
-                             :test #'equal)))))
+                             :test #'equal))
+     file)))
 
 (defun acpe--server-status ()
   "Return the status of the Emacs server, for emacsclient in agents.
@@ -1480,7 +1533,7 @@ CONN is the connection the session belongs to."
   "Load an existing SESSION-ID on CONN.
 The prompt buffer is created first, as the agent replays the session
 history into it before responding."
-  (let ((existing (cl-find session-id (acpe--session-store-read)
+  (let ((existing (cl-find session-id (acpe--session-store-read t)
                            :key (lambda (e) (plist-get e :sessionId))
                            :test #'equal)))
     (setf (acpe--session-id conn) session-id
@@ -2354,7 +2407,7 @@ EXISTING reuses a live connection instead of spawning a new process."
             ((buffer-live-p buffer)))
       (pop-to-buffer buffer
                      '((display-buffer-reuse-window display-buffer-same-window)))
-    (let* ((record (or (cl-find id (acpe--session-store-read)
+    (let* ((record (or (cl-find id (acpe--session-store-read t)
                                 :key (lambda (e) (plist-get e :sessionId))
                                 :test #'equal)
                        (user-error "Unknown acpe session %s" id)))

@@ -324,7 +324,7 @@ Each has :id, :title, :directory, :agent and :updated, open ones also
                          :status (acpe/session-status buffer))))
          (saved
           (cl-loop
-           for record in (acpe--session-store-read)
+           for record in (acpe--session-store-read t)
            for id = (plist-get record :sessionId)
            unless (cl-find id open :key (lambda (session)
                                           (plist-get session :id))
