@@ -25,9 +25,9 @@
 
 ;; A function for `acpe-title-face-function' that shows the title of
 ;; each session in one of `acpe-facepaint-faces', to tell sessions apart at
-;; a glance.  The face is picked by a hash of the session ID, so a
-;; session has the same one everywhere and keeps it when resumed,
-;; without storing anything.
+;; a glance.  Sessions are counted as they are first shown and take the
+;; faces in turn, so no face is reused until all are.  A session has the
+;; same face everywhere, until Emacs is restarted.
 
 ;;; Code:
 
@@ -38,19 +38,24 @@
     font-lock-function-name-face font-lock-variable-name-face
     font-lock-constant-face font-lock-builtin-face
     font-lock-preprocessor-face)
-  "Faces to show session titles in.
-Changing the number of faces changes which one a session gets."
+  "Faces to show session titles in, taken in turn."
   :type '(repeat face)
   :group 'acpe)
 
+(defvar acpe-facepaint--numbers (make-hash-table :test #'equal)
+  "Hash table of session ID to its number, counting from 0.")
+
 ;;;###autoload
 (defun acpe-facepaint (session-id)
-  "Return the face from `acpe-facepaint-faces' that SESSION-ID hashes to.
+  "Return the face from `acpe-facepaint-faces' for SESSION-ID.
+Each new session gets the next one, starting over after the last.
 For `acpe-title-face-function'."
   (when acpe-facepaint-faces
-    (let ((hash (string-to-number (substring (md5 session-id nil nil 'utf-8) 0 6)
-                                  16)))
-      (list (nth (mod hash (length acpe-facepaint-faces)) acpe-facepaint-faces)
+    (let ((number (with-memoization
+                      (gethash session-id acpe-facepaint--numbers)
+                    (hash-table-count acpe-facepaint--numbers))))
+      (list (nth (mod number (length acpe-facepaint-faces))
+                 acpe-facepaint-faces)
             'bold))))
 
 (provide 'acpe-facepaint)
