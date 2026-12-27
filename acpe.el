@@ -676,12 +676,10 @@ TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
 
 (defun acpe--fill-width (&optional buffer)
   "Return the number of columns to fill text in BUFFER to.
-As shr does, that is `shr-width', or the width of the window showing
-BUFFER up to `shr-max-width'."
+That is `shr-width', or the width of the window showing BUFFER up to 80."
   (or shr-width
-      (min (window-max-chars-per-line
-            (or (get-buffer-window buffer t) (selected-window)))
-           (or shr-max-width most-positive-fixnum))))
+      (min 80 (window-max-chars-per-line
+               (or (get-buffer-window buffer t) (selected-window))))))
 
 (declare-function org-src-get-lang-mode "org-src" (lang))
 
