@@ -49,29 +49,30 @@ A session is waiting if it is idle or a permission is pending.  They
 are visited in the order they started waiting, so a session that just
 finished or asked for permission comes last.  From a session that is
 no longer waiting, continue from where it was; from another buffer,
-start at the first.  Signal an error past the last instead of
-wrapping around."
+start at the one that started waiting last and count back from there.
+Signal an error past either end instead of wrapping around."
   (interactive "p")
   (let* ((n (or n 1))
          (since (and acpe--connection
                      (acpe--waiting-since acpe--connection)))
+         (backward (or (< n 0) (null since)))
          (conns (cl-sort (cl-remove-if-not
                           (lambda (conn)
                             (and (buffer-live-p (acpe--output-buffer conn))
                                  (acpe--waiting-p conn)
                                  (or (null since)
-                                     (if (< n 0)
+                                     (if backward
                                          (time-less-p (acpe--waiting-since conn)
                                                       since)
                                        (time-less-p since
                                                     (acpe--waiting-since conn))))))
                           (copy-sequence acpe--connections))
-                         (if (< n 0) (lambda (a b) (time-less-p b a)) #'time-less-p)
+                         (if backward (lambda (a b) (time-less-p b a)) #'time-less-p)
                          :key #'acpe--waiting-since))
          (conn (nth (1- (abs n)) conns)))
     (unless conn
       (user-error "No %s acpe session waiting"
-                  (if (< n 0) "earlier" "later")))
+                  (if backward "earlier" "later")))
     (pop-to-buffer (acpe--output-buffer conn)
                    '((display-buffer-reuse-window display-buffer-same-window)))))
 
