@@ -77,12 +77,15 @@ as a worktree.  For `acpe-tool-call-functions'."
     (with-current-buffer buffer
       (when-let* ((dir
                    (if-let* ((path (plist-get (car (append (plist-get data :locations) nil))
-                                              :path)))
+                                              :path))
+                             (path (acpe--file-name conn path)))
                        (if (file-directory-p path)
                            path
                          (file-name-directory path))
-                     (acpe--dirtrack-command
-                      (plist-get (plist-get data :rawInput) :command))))
+                     (when-let* ((dir (acpe--dirtrack-command
+                                       (plist-get (plist-get data :rawInput)
+                                                  :command))))
+                       (acpe--file-name conn dir))))
                   (dir (file-name-as-directory (expand-file-name dir)))
                   ((not (equal dir default-directory)))
                   ((file-directory-p dir))

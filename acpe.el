@@ -354,6 +354,11 @@ of ACP v1 and v2."
           (buffer-substring-no-properties beg (point))))
     (buffer-substring-no-properties (point-min) (point-max))))
 
+(defun acpe--file-name (conn path)
+  "Return PATH from the agent of CONN as a file name in this Emacs.
+An agent working in a remote directory sends paths on that host."
+  (concat (file-remote-p (acpe--working-directory conn)) path))
+
 (defun acpe--file-text (path &optional start end)
   "Return text of PATH from live buffer or disk, lines START to END if given."
   (if-let* ((buffer (find-buffer-visiting path)))
@@ -367,7 +372,7 @@ of ACP v1 and v2."
   "Return an ACP resource block for PATH, lines START to END (1-based)."
   (when-let* ((text (acpe--file-text path start end)))
     `( :type "resource"
-       :resource ( :uri ,(concat "file://" path
+       :resource ( :uri ,(concat "file://" (file-local-name path)
                                  (when start
                                    (format "#L%d:%d" start end)))
                    :text ,text
@@ -1472,7 +1477,10 @@ Working directories in a remote FILE are written local to its host."
          (records (or (acpe--session-store-read file) '()))
          (record `( :sessionId ,(acpe--session-id conn)
                     :agentName ,(acpe--agent-name conn)
-                    :command ,(process-command (jsonrpc--process conn))
+                    ;; A remote process runs the command in a shell
+                    :command ,(let ((proc (jsonrpc--process conn)))
+                                (or (process-get proc 'remote-command)
+                                    (process-command proc)))
                     :workingDirectory ,(acpe--working-directory conn)
                     :configOptions ,(acpe--config-options conn)
                     ;; XXX Title is stored as :firstPrompt for compat
@@ -1548,7 +1556,7 @@ CONN is the connection the session belongs to."
   "Create a new session on CONN and store the session ID."
   (let* ((result (acpe--request
                   conn 'session/new
-                  `( :cwd ,(acpe--working-directory conn)
+                  `( :cwd ,(file-local-name (acpe--working-directory conn))
                      ,@(acpe--session-params conn))))
          (id (plist-get result :sessionId)))
     (unless id
@@ -1578,7 +1586,7 @@ history into it before responding."
                                                 'session/resume
                                               'session/load)
                                        `( :sessionId ,session-id
-                                          :cwd ,cwd
+                                          :cwd ,(file-local-name cwd)
                                           ,@(when (acpe--v2-p conn)
                                               '(:replayFrom (:type "start")))
                                           ,@(acpe--session-params conn))))
@@ -1598,7 +1606,8 @@ history into it before responding."
   (let* ((result
           (acpe--request conn 'session/fork
                          `( :sessionId ,(acpe--session-id source)
-                            :cwd ,(acpe--working-directory conn)
+                            :cwd ,(file-local-name
+                                   (acpe--working-directory conn))
                             ,@(acpe--session-params conn))))
          (id (plist-get result :sessionId)))
     (unless id
@@ -2409,10 +2418,13 @@ for the current project."
              :on-shutdown #'acpe--on-shutdown
              :process
              (lambda (_c)
-               (let ((process-environment (acpe--process-environment conn-name)))
+               (let ((process-environment (acpe--process-environment conn-name))
+                     ;; Run the agent on the host of a remote directory
+                     (default-directory working-dir))
                  (make-process
                   :name conn-name
                   :command cmd-list
+                  :file-handler t
                   :buffer (generate-new-buffer (format " *%s output*" conn-name))
                   ;; Must match the buffer `jsonrpc-process-connection'
                   ;; creates, otherwise it is killed along with the pipe
@@ -2438,7 +2450,19 @@ for the current project."
                            '((display-buffer-reuse-window display-buffer-same-window))))
         (t
          (jsonrpc-shutdown conn)
-         (signal (car err) (cdr err)))))))
+         ;; An agent that exits on start says why on stderr, which a
+         ;; remote agent only delivers once it has shut down
+         (if-let* (((not (process-live-p (jsonrpc--process conn))))
+                   (buffer (jsonrpc-stderr-buffer conn))
+                   ((buffer-live-p buffer))
+                   (stderr (with-current-buffer buffer
+                             (goto-char (point-max))
+                             (forward-line -5)
+                             (string-trim (buffer-substring (point)
+                                                            (point-max)))))
+                   ((not (string-empty-p stderr))))
+             (error "%s: %s" (string-trim (error-message-string err)) stderr)
+           (signal (car err) (cdr err))))))))
 
 ;;;###autoload
 (defun acpe-scratch (&optional existing)
