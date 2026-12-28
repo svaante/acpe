@@ -1377,6 +1377,41 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
                      (funcall callback nil "request timeout")))
     (jsonrpc-request conn method params :timeout nil)))
 
+(defconst acpe--close-timeout 1
+  "Seconds to wait for agents to close their sessions.")
+
+(defun acpe--close-sessions (conns)
+  "Ask the agents on CONNS to close their sessions.
+Return once all have answered or after `acpe--close-timeout'."
+  (let ((deadline (+ (float-time) acpe--close-timeout))
+        pending)
+    (dolist (conn conns)
+      (when (and (acpe--session-id conn)
+                 (jsonrpc-running-p conn)
+                 (acpe--capability-p conn '(:sessionCapabilities :close)
+                                     '(:session)))
+        (push conn pending)
+        (condition-case nil
+            (acpe--request conn 'session/close
+                           `(:sessionId ,(acpe--session-id conn))
+                           ;; An error is as good, there is nothing to retry
+                           (lambda (_result _error)
+                             (setq pending (delq conn pending))))
+          (error (setq pending (delq conn pending))))))
+    (while (and (cl-some #'jsonrpc-running-p pending)
+                (< (float-time) deadline))
+      (accept-process-output nil 0.05))))
+
+(cl-defmethod jsonrpc-shutdown :before ((conn acpe-connection)
+                                        &optional _cleanup)
+  "Close the session of CONN, as shutting down kills the agent."
+  (acpe--close-sessions (list conn)))
+
+(defun acpe--kill-emacs ()
+  "Close all sessions before Emacs exits.
+Killing Emacs does not run `kill-buffer-hook'."
+  (acpe--close-sessions acpe--connections))
+
 (defun acpe--initialize-params (version)
   "Return the params of initialize in ACP VERSION."
   (let ((info '( :name "acpe"
@@ -2626,6 +2661,7 @@ for the current project."
                          (accept-process-output proc 0.1))))
                    proc))))))
       (push conn acpe--connections)
+      (add-hook 'kill-emacs-hook #'acpe--kill-emacs)
       ;; Initialize and open session, then show buffer.
       (condition-case err
           (progn
