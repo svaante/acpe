@@ -1380,6 +1380,9 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
 (defconst acpe--close-timeout 1
   "Seconds to wait for agents to close their sessions.")
 
+(defvar acpe--inhibit-close nil
+  "Non-nil means shut down connections without closing their sessions.")
+
 (defun acpe--close-sessions (conns)
   "Ask the agents on CONNS to close their sessions.
 Return once all have answered, after `acpe--close-timeout' or on
@@ -1411,7 +1414,8 @@ Return once all have answered, after `acpe--close-timeout' or on
   "Close the session of CONN first, as shutting down kills the agent."
   ;; Replies to other connections can throw out of the wait
   (unwind-protect
-      (acpe--close-sessions (list conn))
+      (unless acpe--inhibit-close
+        (acpe--close-sessions (list conn)))
     (cl-call-next-method)))
 
 (defun acpe--kill-emacs ()
@@ -1921,6 +1925,15 @@ running turn, and reports the end of the turn in a state_update."
           (default-directory (acpe--working-directory conn)))
       (acpe nil t))))
 
+(defun acpe-disconnect (conn)
+  "Disconnect from CONN's session and kill its buffer, without closing it.
+Killing the buffer instead asks the agent to close the session.  Whether
+the agent goes on working once disconnected is up to the agent; one that
+runs as a subprocess of Emacs is killed."
+  (interactive (list (or acpe--connection (acpe--live-connection))))
+  (let ((acpe--inhibit-close t))
+    (kill-buffer (acpe--output-buffer conn))))
+
 (defun acpe-fork (conn)
   "Fork CONN's session into a new session buffer.
 The agent does not replay the history, so CONN's transcript is copied.
@@ -2307,6 +2320,7 @@ project."
   "C-c C-c" #'acpe-accept
   "C-c C-k" #'acpe-cancel
   "C-c k"   #'acpe-restart
+  "C-c d"   #'acpe-disconnect
   "C-c f"   #'acpe-fork
   "C-c r"   #'acpe-rename
   "C-c m"   #'acpe-mode-next
@@ -2331,6 +2345,7 @@ project."
   "C-c C-c"    #'acpe-accept
   "C-c C-k"    #'acpe-cancel
   "C-c k"      #'acpe-restart
+  "C-c d"      #'acpe-disconnect
   "C-c f"      #'acpe-fork
   "C-c r"      #'acpe-rename
   "C-c m"      #'acpe-mode-next
