@@ -1427,10 +1427,16 @@ Return once all have answered, after `acpe--close-timeout' or on
     (cl-call-next-method)))
 
 (defun acpe--kill-emacs ()
-  "Close all sessions before Emacs exits, see `acpe-close-sessions-on-exit'.
-Killing Emacs does not run `kill-buffer-hook'."
-  (when acpe-close-sessions-on-exit
-    (acpe--close-sessions acpe--connections)))
+  "Close or save all sessions before Emacs exits.
+See `acpe-close-sessions-on-exit'.  Killing Emacs does not run
+`kill-buffer-hook'."
+  (if acpe-close-sessions-on-exit
+      (acpe--close-sessions acpe--connections)
+    ;; As in `acpe-disconnect'
+    (dolist (conn acpe--connections)
+      (when (acpe--session-id conn)
+        (with-demoted-errors "[acpe] Saving session failed: %S"
+          (acpe--session-save conn))))))
 
 (defun acpe--initialize-params (version)
   "Return the params of initialize in ACP VERSION."
@@ -1940,6 +1946,9 @@ Killing the buffer instead asks the agent to close the session.  Whether
 the agent goes on working once disconnected is up to the agent, which
 sees its input end.  It is killed if it does not exit then."
   (interactive (list (or acpe--connection (acpe--live-connection))))
+  ;; Otherwise saved as turns end, which this one may not have seen
+  (when (acpe--session-id conn)
+    (acpe--session-save conn))
   (let ((acpe--inhibit-close t))
     (kill-buffer (acpe--output-buffer conn))))
 
