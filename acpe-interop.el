@@ -211,7 +211,8 @@ wait, use `acpe/notify-when-done' rather than polling."
     (let ((conn acpe--connection))
       (cond ((not (and conn (jsonrpc-running-p conn))) 'exited)
             ((acpe--pending-permissions conn) 'permission)
-            ((acpe--busy-p conn) 'busy)
+            ;; Without an ID the session is still starting
+            ((or (acpe--busy-p conn) (not (acpe--session-id conn))) 'busy)
             (t 'idle)))))
 
 ;;;###autoload
@@ -271,16 +272,19 @@ connection name as FROM, so it shows who the input is from."
                    (if conn (acpe--interop-name (acpe--output-buffer conn))
                      from)
                    input)))
-      (let* ((proc (or (get-buffer-process (current-buffer))
-                       (user-error "No process in %s" (buffer-name))))
-             (draft (delete-and-extract-region (process-mark proc)
-                                               (point-max))))
-        (goto-char (point-max))
-        (insert input)
-        (comint-send-input)
-        (goto-char (point-max))
-        (insert draft)))
+      (acpe--interop-send input))
     nil))
+
+(defun acpe--interop-send (input)
+  "Send INPUT in the current comint buffer, keeping any draft there."
+  (let* ((proc (or (get-buffer-process (current-buffer))
+                   (user-error "No process in %s" (buffer-name))))
+         (draft (delete-and-extract-region (process-mark proc) (point-max))))
+    (goto-char (point-max))
+    (insert input)
+    (comint-send-input)
+    (goto-char (point-max))
+    (insert draft)))
 
 ;; Agents work with buffers they cannot see, so buffers they create
 ;; or open are not displayed, not even in another frame.
@@ -299,16 +303,21 @@ connection name as FROM, so it shows who the input is from."
 ;;;###autoload
 (defun acpe/start-session (directory &optional prompt)
   "Start an agent session in DIRECTORY and return its buffer name.
-If PROMPT is non-nil, send it as the first prompt."
+If PROMPT is non-nil, send it as the first prompt.  Returns at once;
+the session is `busy' while it starts, and `exited' if that fails, with
+the error as its last output."
   (let ((default-directory (file-name-as-directory
                             (expand-file-name directory)))
         (display-buffer-overriding-action acpe--interop-no-window))
     (unless (file-directory-p default-directory)
       (user-error "No directory %s" default-directory))
-    (let ((buffer (acpe nil t)))
-      (when prompt
-        (acpe/send-input buffer prompt))
-      (buffer-name buffer))))
+    (buffer-name
+     (acpe nil t nil
+           (lambda (error)
+             (when (and prompt (not error))
+               (acpe--interop-send prompt))
+             ;; Without a turn nothing else tells those waiting
+             (acpe--interop-turn-ended))))))
 
 ;;;###autoload
 (defun acpe/sessions (&optional directory)
@@ -515,7 +524,8 @@ than polling."
        (acpe--interop-deliver
         conn (if (buffer-live-p buffer)
                  (format "%s%s is done.  Its output:\n%s"
-                         acpe--delivered-prefix name
+                         ;; A session has no ID until it has started
+                         acpe--delivered-prefix (acpe--interop-name buffer)
                          (string-trim (acpe/last-output buffer)))
                (format "%s%s was killed." acpe--delivered-prefix name)))))
     nil))

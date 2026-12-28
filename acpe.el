@@ -1404,11 +1404,15 @@ or rejects the request, is asked again in ACP v1."
                    (jsonrpc-error
                     (if (eql acpe-protocol-version 1)
                         (signal (car err) (cdr err))
-                      '(:protocolVersion 1)))))
-         (version (plist-get result :protocolVersion)))
-    (when (and (eql version 1) (not (eql acpe-protocol-version 1)))
-      (setq result (acpe--request conn 'initialize (acpe--initialize-params 1))
-            version (plist-get result :protocolVersion)))
+                      '(:protocolVersion 1))))))
+    (when (and (eql (plist-get result :protocolVersion) 1)
+               (not (eql acpe-protocol-version 1)))
+      (setq result (acpe--request conn 'initialize (acpe--initialize-params 1))))
+    (acpe--initialized conn result)))
+
+(defun acpe--initialized (conn result)
+  "Record RESULT, the reply of the agent on CONN to initialize."
+  (let ((version (plist-get result :protocolVersion)))
     (unless (memql version '(1 2))
       (error "[acpe] Protocol version mismatch (client=%d agent=%s)"
              acpe-protocol-version version))
@@ -1604,11 +1608,17 @@ CONN is the connection the session belongs to."
 
 (defun acpe--session-new (conn)
   "Create a new session on CONN and store the session ID."
-  (let* ((result (acpe--request
-                  conn 'session/new
-                  `( :cwd ,(file-local-name (acpe--working-directory conn))
-                     ,@(acpe--session-params conn))))
-         (id (plist-get result :sessionId)))
+  (acpe--session-created
+   conn (acpe--request conn 'session/new (acpe--session-new-params conn))))
+
+(defun acpe--session-new-params (conn)
+  "Return the params of session/new for CONN."
+  `( :cwd ,(file-local-name (acpe--working-directory conn))
+     ,@(acpe--session-params conn)))
+
+(defun acpe--session-created (conn result)
+  "Record RESULT, the reply of the agent on CONN to session/new."
+  (let ((id (plist-get result :sessionId)))
     (unless id
       (error "Session/new did not return a sessionId"))
     (setf (acpe--session-id conn) id
@@ -1616,6 +1626,37 @@ CONN is the connection the session belongs to."
           (acpe--config-options conn)
           (append (plist-get result :configOptions))))
   (acpe--prompt-update-mode-line conn))
+
+(defun acpe--session-start (conn callback &optional version)
+  "Initialize CONN and create a new session on it, without blocking.
+Call CALLBACK with nil once the session is ready, or with an error
+message.  Ask for ACP VERSION, by default `acpe-protocol-version', and
+then for ACP v1 like `acpe--initialize'."
+  (let ((version (or version acpe-protocol-version)))
+    (cl-flet ((try (function)
+                (condition-case err
+                    (funcall function)
+                  (error (funcall callback (error-message-string err))))))
+      (acpe--request
+       conn 'initialize (acpe--initialize-params version)
+       (lambda (result error)
+         (cond ((and (not (eql version 1))
+                     (jsonrpc-running-p conn)
+                     (or error (eql (plist-get result :protocolVersion) 1)))
+                (try (lambda () (acpe--session-start conn callback 1))))
+               (error (funcall callback error))
+               (t
+                (try
+                 (lambda ()
+                   (acpe--initialized conn result)
+                   (acpe--request
+                    conn 'session/new (acpe--session-new-params conn)
+                    (lambda (result error)
+                      (unless error
+                        (condition-case err
+                            (acpe--session-created conn result)
+                          (error (setq error (error-message-string err)))))
+                      (funcall callback error))))))))))))
 
 (defun acpe--session-load (conn session-id cwd)
   "Load an existing SESSION-ID on CONN.
@@ -2438,8 +2479,48 @@ project."
 (defvar tramp-use-ssh-controlmaster-options)
 (defvar tramp-ssh-controlmaster-options)
 
+(defun acpe--shutdown-failed (conn)
+  "Shut down CONN, whose session could not start.
+Return the end of its stderr if the agent had exited, or nil.  An
+agent that exits on start says why there."
+  (let ((exited (memq (process-status (jsonrpc--process conn))
+                      '(exit signal))))
+    ;; The sentinel may be what brought us here, do not wait for it
+    (unless (and exited (process-get (jsonrpc--process conn)
+                                     'jsonrpc-sentinel-cleanup-started))
+      (jsonrpc-shutdown conn))
+    (when-let* ((exited)
+                (buffer (jsonrpc-stderr-buffer conn))
+                ((buffer-live-p buffer)))
+      ;; TRAMP relays remote stderr through a process of its own
+      (when-let* ((relay (get-buffer-process buffer)))
+        (while (accept-process-output relay 0.1)))
+      (let ((stderr (with-current-buffer buffer
+                      (goto-char (point-max))
+                      (forward-line -5)
+                      (string-trim (buffer-substring-no-properties
+                                    (point) (point-max))))))
+        (unless (string-empty-p stderr) stderr)))))
+
+(defun acpe--session-started (conn error callback)
+  "Finish starting the session of CONN, which failed if ERROR is non-nil.
+Show ERROR as the output of the session and call CALLBACK with it."
+  (if (not error)
+      (message "[acpe] Connected to %s (session %s)"
+               (acpe--agent-name conn) (acpe--session-id conn))
+    (when-let* ((stderr (acpe--shutdown-failed conn)))
+      (setq error (format "%s: %s" error stderr)))
+    (when (buffer-live-p (acpe--output-buffer conn))
+      (with-current-buffer (acpe--output-buffer conn)
+        (setq acpe--turn-start (copy-marker acpe--output-end)))
+      (acpe--prompt-insert
+       conn "\n" (propertize error 'font-lock-face 'error))))
+  (when (buffer-live-p (acpe--output-buffer conn))
+    (with-current-buffer (acpe--output-buffer conn)
+      (funcall callback error))))
+
 ;;;###autoload
-(defun acpe (&optional existing skip-project session)
+(defun acpe (&optional existing skip-project session callback)
   "Start an ACP session using `acpe-command'.
 The working directory is the project root or `default-directory'.
 In a remote directory the agent runs on its host, through TRAMP; the
@@ -2449,6 +2530,9 @@ EXISTING reuses a live connection instead of spawning a new process.
 SKIP-PROJECT non-nil uses `default-directory' instead of the project root.
 SESSION is a session ID to load or a connection to fork, otherwise a
 new session is created.
+CALLBACK non-nil returns before the agent has answered, for a new
+session only.  It is called in the session buffer with nil once the
+session is ready, or with an error message if it could not start.
 Return the session buffer.
 
 With \\[universal-argument], always start a new session even if one exists
@@ -2535,40 +2619,28 @@ for the current project."
       ;; Initialize and open session, then show buffer.
       (condition-case err
           (progn
-            (acpe--initialize conn)
-            (cond ((stringp session)
-                   (acpe--session-load conn session working-dir))
-                  ((cl-typep session 'acpe-connection)
-                   (acpe--session-fork conn session))
-                  (t (acpe--session-new conn)))
-            (unless (acpe--output-buffer conn)
-              (acpe--make-prompt-buffer conn))
-            (message "[acpe] Connected to %s (session %s)"
-                     name (acpe--session-id conn))
+            (if callback
+                (progn
+                  (acpe--make-prompt-buffer conn)
+                  (acpe--session-start
+                   conn (lambda (error)
+                          (acpe--session-started conn error callback))))
+              (acpe--initialize conn)
+              (cond ((stringp session)
+                     (acpe--session-load conn session working-dir))
+                    ((cl-typep session 'acpe-connection)
+                     (acpe--session-fork conn session))
+                    (t (acpe--session-new conn)))
+              (unless (acpe--output-buffer conn)
+                (acpe--make-prompt-buffer conn))
+              (message "[acpe] Connected to %s (session %s)"
+                       name (acpe--session-id conn)))
             (pop-to-buffer (acpe--output-buffer conn)
                            '((display-buffer-reuse-window display-buffer-same-window))))
         (t
-         ;; An agent that exits on start says why on stderr
-         (let ((exited (memq (process-status (jsonrpc--process conn))
-                             '(exit signal))))
-           (jsonrpc-shutdown conn)
-           (if-let* ((exited)
-                     (buffer (jsonrpc-stderr-buffer conn))
-                     ((buffer-live-p buffer))
-                     (stderr (progn
-                               ;; TRAMP relays remote stderr through a
-                               ;; process of its own
-                               (when-let* ((relay (get-buffer-process buffer)))
-                                 (while (accept-process-output relay 0.1)))
-                               (with-current-buffer buffer
-                                 (goto-char (point-max))
-                                 (forward-line -5)
-                                 (string-trim
-                                  (buffer-substring-no-properties
-                                   (point) (point-max))))))
-                     ((not (string-empty-p stderr))))
-               (error "%s: %s" (string-trim (error-message-string err)) stderr)
-             (signal (car err) (cdr err)))))))))
+         (if-let* ((stderr (acpe--shutdown-failed conn)))
+             (error "%s: %s" (string-trim (error-message-string err)) stderr)
+           (signal (car err) (cdr err))))))))
 
 ;;;###autoload
 (defun acpe-scratch (&optional existing)
