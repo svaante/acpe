@@ -76,6 +76,12 @@ An agent that does not speak it answers with an older version, which
 acpe then speaks instead."
   :type '(choice (const :tag "ACP v2" 2) (const :tag "ACP v1" 1)))
 
+(defcustom acpe-close-sessions-on-exit t
+  "Non-nil means close all sessions when Emacs exits.
+Set it to nil if `acpe-command' runs agents that outlive Emacs, to
+leave their sessions as `acpe-disconnect' does."
+  :type 'boolean)
+
 (defcustom acpe-session-store-file
   (locate-user-emacs-file "acpe-sessions.eld")
   "File where acpe stores known session IDs for later resume."
@@ -1411,17 +1417,20 @@ Return once all have answered, after `acpe--close-timeout' or on
 
 (cl-defmethod jsonrpc-shutdown :around ((conn acpe-connection)
                                         &optional _cleanup)
-  "Close the session of CONN first, as shutting down kills the agent."
+  "Close the session of CONN and let the agent exit before killing it."
   ;; Replies to other connections can throw out of the wait
   (unwind-protect
       (unless acpe--inhibit-close
         (acpe--close-sessions (list conn)))
+    (when (jsonrpc-running-p conn)
+      (ignore-errors (process-send-eof (jsonrpc--process conn))))
     (cl-call-next-method)))
 
 (defun acpe--kill-emacs ()
-  "Close all sessions before Emacs exits.
+  "Close all sessions before Emacs exits, see `acpe-close-sessions-on-exit'.
 Killing Emacs does not run `kill-buffer-hook'."
-  (acpe--close-sessions acpe--connections))
+  (when acpe-close-sessions-on-exit
+    (acpe--close-sessions acpe--connections)))
 
 (defun acpe--initialize-params (version)
   "Return the params of initialize in ACP VERSION."
@@ -1928,8 +1937,8 @@ running turn, and reports the end of the turn in a state_update."
 (defun acpe-disconnect (conn)
   "Disconnect from CONN's session and kill its buffer, without closing it.
 Killing the buffer instead asks the agent to close the session.  Whether
-the agent goes on working once disconnected is up to the agent; one that
-runs as a subprocess of Emacs is killed."
+the agent goes on working once disconnected is up to the agent, which
+sees its input end.  It is killed if it does not exit then."
   (interactive (list (or acpe--connection (acpe--live-connection))))
   (let ((acpe--inhibit-close t))
     (kill-buffer (acpe--output-buffer conn))))
