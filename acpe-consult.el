@@ -226,22 +226,32 @@ arrive, they are merged into those so far, which they replace."
            (funcall sink (copy-sequence candidates)))
           (_ (funcall sink action)))))))
 
+(defun acpe-consult--title (title id directory)
+  "Return the first line of TITLE, or ID, after the name of DIRECTORY."
+  (let ((title (or (car (split-string (if (stringp title) title "") "\n" t))
+                   id)))
+    (if directory
+        (concat (file-name-nondirectory (directory-file-name directory))
+                ": " title)
+      title)))
+
 (defun acpe-consult--sessions ()
-  "Return a hash table of session IDs to their title and last update."
+  "Return a hash table of session IDs to their title and last update.
+Titles start with the name of the directory of the session."
   (let ((sessions (make-hash-table :test #'equal)))
     (dolist (record (acpe--session-store-read t))
       (let ((title (or (plist-get record :firstPrompt)
                        (plist-get record :lastPrompt))))
         (puthash (plist-get record :sessionId)
-                 (cons (or (car (split-string (if (stringp title) title "")
-                                              "\n" t))
-                           (plist-get record :sessionId))
+                 (cons (acpe-consult--title title (plist-get record :sessionId)
+                                            (plist-get record :workingDirectory))
                        (or (plist-get record :updatedAt) 0))
                  sessions)))
     (dolist (conn acpe--connections)
       (when-let* ((id (acpe--session-id conn))
                   (title (or (acpe--title conn) (acpe--last-prompt conn))))
-        (puthash id (cons (or (car (split-string title "\n" t)) id)
+        (puthash id (cons (acpe-consult--title title id
+                                               (acpe--working-directory conn))
                           (if-let* ((updated (acpe--updated conn)))
                               (float-time updated)
                             (cdr (gethash id sessions '(nil . 0)))))
