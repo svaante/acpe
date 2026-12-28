@@ -1382,7 +1382,8 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
 
 (defun acpe--close-sessions (conns)
   "Ask the agents on CONNS to close their sessions.
-Return once all have answered or after `acpe--close-timeout'."
+Return once all have answered, after `acpe--close-timeout' or on
+\\[keyboard-quit]."
   (let ((deadline (+ (float-time) acpe--close-timeout))
         pending)
     (dolist (conn conns)
@@ -1398,14 +1399,20 @@ Return once all have answered or after `acpe--close-timeout'."
                            (lambda (_result _error)
                              (setq pending (delq conn pending))))
           (error (setq pending (delq conn pending))))))
-    (while (and (cl-some #'jsonrpc-running-p pending)
-                (< (float-time) deadline))
-      (accept-process-output nil 0.05))))
+    ;; The sessions are closing, a quit must not keep them or Emacs around
+    (condition-case nil
+        (while (and (cl-some #'jsonrpc-running-p pending)
+                    (< (float-time) deadline))
+          (accept-process-output nil 0.05))
+      (quit nil))))
 
-(cl-defmethod jsonrpc-shutdown :before ((conn acpe-connection)
+(cl-defmethod jsonrpc-shutdown :around ((conn acpe-connection)
                                         &optional _cleanup)
-  "Close the session of CONN, as shutting down kills the agent."
-  (acpe--close-sessions (list conn)))
+  "Close the session of CONN first, as shutting down kills the agent."
+  ;; Replies to other connections can throw out of the wait
+  (unwind-protect
+      (acpe--close-sessions (list conn))
+    (cl-call-next-method)))
 
 (defun acpe--kill-emacs ()
   "Close all sessions before Emacs exits.
