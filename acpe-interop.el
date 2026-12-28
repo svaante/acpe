@@ -514,7 +514,7 @@ than polling."
      (lambda ()
        (acpe--interop-deliver
         conn (if (buffer-live-p buffer)
-                 (format "%s%s is done.  Its output:\n\n%s"
+                 (format "%s%s is done.  Its output:\n%s"
                          acpe--delivered-prefix name
                          (string-trim (acpe/last-output buffer)))
                (format "%s%s was killed." acpe--delivered-prefix name)))))

@@ -1126,8 +1126,8 @@ This is a convention, anyone can type it.")
 (defun acpe--fold-delivered (beg end)
   "Fold the prompt in BEG..END if it starts with `acpe--delivered-prefix'.
 Leave its first line in view, cut like the title of a tool call, and
-hide the rest as details.  If the first line names a session as
-acpe:ID, RET and clicks visit it.  Return non-nil if it does start
+hide the rest as details, not indented.  If the first line names a
+session as acpe:ID, RET and clicks visit it.  Return non-nil if it does start
 with the prefix."
   (when-let* ((text (buffer-substring-no-properties beg end))
               ((string-prefix-p acpe--delivered-prefix text)))
@@ -1146,10 +1146,9 @@ with the prefix."
            (inhibit-read-only t)
            ;; Only text properties change, so there is nothing to shift
            (buffer-undo-list t))
-      ;; Indented like a tool call, without changing the text
-      (add-text-properties beg end `( font-lock-face shadow
-                                      line-prefix ,indent
-                                      wrap-prefix ,indent))
+      (put-text-property beg end 'font-lock-face 'shadow)
+      ;; Indent the first line like a tool call, without changing the text
+      (put-text-property beg cut 'line-prefix indent)
       (when (or session (< cut end))
         (make-text-button beg end :type (if session 'acpe-delivered
                                           'acpe-detail))
