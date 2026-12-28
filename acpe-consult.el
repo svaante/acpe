@@ -39,6 +39,7 @@
   :group 'acpe)
 
 (declare-function consult--read "ext:consult")
+(declare-function consult--buffer-preview "ext:consult")
 (declare-function consult--process-collection "ext:consult")
 (declare-function consult--async-transform "ext:consult")
 (declare-function consult--lookup-member "ext:consult")
@@ -247,12 +248,26 @@ arrive, they are merged into those so far, which they replace."
                  sessions)))
     sessions))
 
+(defun acpe-consult--state ()
+  "Return a state function previewing the buffers of live sessions.
+Stored sessions have no buffer, and are not loaded for preview."
+  (let ((preview (consult--buffer-preview)))
+    (lambda (action candidate)
+      (funcall preview action
+               (when-let* ((candidate)
+                           (id (get-text-property 0 'acpe-consult-id candidate))
+                           (conn (cl-find id acpe--connections
+                                          :key #'acpe--session-id
+                                          :test #'equal)))
+                 (acpe--output-buffer conn))))))
+
 ;;;###autoload
 (defun acpe-consult-ripgrep ()
   "Visit an acpe session, live or stored, found by its transcript.
 Search the text of prompts and replies in
 `acpe-consult-transcript-directory' with rg as you type.  There is
-one hit per session, the most recently used first.  The input is as
+one hit per session, the most recently used first.  Sessions that
+have a buffer are previewed, see `consult-preview-key'.  The input is as
 for `consult-ripgrep', regexps optionally followed by \" -- \" and rg
 flags, such as \"-m 5\" for more hits per session."
   (interactive)
@@ -269,6 +284,7 @@ flags, such as \"-m 5\" for more hits per session."
                         (acpe-consult--sort)))
           :prompt "Transcripts: "
           :lookup #'consult--lookup-member
+          :state (acpe-consult--state)
           :require-match t
           :history '(:input acpe-consult--history)
           :group #'consult--prefix-group
