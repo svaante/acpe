@@ -1616,6 +1616,13 @@ CONN is the connection the session belongs to."
   `( :cwd ,(file-local-name (acpe--working-directory conn))
      ,@(acpe--session-params conn)))
 
+(defun acpe--set-slash-commands (conn result)
+  "Set the slash commands of CONN from RESULT, if it lists any.
+In ACP v2 the replies that set up a session list them, in ACP v1 only
+an available_commands_update does."
+  (when-let* ((commands (plist-get result :availableCommands)))
+    (setf (acpe--slash-commands conn) (append commands nil))))
+
 (defun acpe--session-created (conn result)
   "Record RESULT, the reply of the agent on CONN to session/new."
   (let ((id (plist-get result :sessionId)))
@@ -1624,7 +1631,8 @@ CONN is the connection the session belongs to."
     (setf (acpe--session-id conn) id
           (acpe--created conn) (current-time)
           (acpe--config-options conn)
-          (append (plist-get result :configOptions))))
+          (append (plist-get result :configOptions)))
+    (acpe--set-slash-commands conn result))
   (acpe--prompt-update-mode-line conn))
 
 (defun acpe--session-start (conn callback &optional version)
@@ -1673,16 +1681,17 @@ history into it before responding."
           (acpe-info conn) (plist-get existing :info))
     (acpe--make-prompt-buffer conn)
     ;; ACP v2 resumes a session, replaying its history if asked to
-    (when-let* ((result (acpe--request conn (if (acpe--v2-p conn)
-                                                'session/resume
-                                              'session/load)
-                                       `( :sessionId ,session-id
-                                          :cwd ,(file-local-name cwd)
-                                          ,@(when (acpe--v2-p conn)
-                                              '(:replayFrom (:type "start")))
-                                          ,@(acpe--session-params conn))))
-                (options (append (plist-get result :configOptions) nil)))
-      (setf (acpe--config-options conn) options))
+    (let ((result (acpe--request conn (if (acpe--v2-p conn)
+                                          'session/resume
+                                        'session/load)
+                                 `( :sessionId ,session-id
+                                    :cwd ,(file-local-name cwd)
+                                    ,@(when (acpe--v2-p conn)
+                                        '(:replayFrom (:type "start")))
+                                    ,@(acpe--session-params conn)))))
+      (when-let* ((options (append (plist-get result :configOptions) nil)))
+        (setf (acpe--config-options conn) options))
+      (acpe--set-slash-commands conn result))
     (acpe--flush-thought-chunks conn)
     (acpe--flush-message-chunks conn)
     ;; Replayed output does not end with a newline, live output ends
@@ -1711,6 +1720,7 @@ history into it before responding."
           (acpe--title conn) (acpe--title source)
           (acpe--last-prompt conn) (acpe--last-prompt source)
           (acpe-info conn) (copy-sequence (acpe-info source)))
+    (acpe--set-slash-commands conn result)
     ;; Save now, the fork already has history
     (acpe--session-save conn))
   (acpe--prompt-update-mode-line conn))
