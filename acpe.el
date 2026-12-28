@@ -1387,7 +1387,7 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
   "Seconds to wait for agents to close their sessions.")
 
 (defvar acpe--inhibit-close nil
-  "Non-nil means shut down connections without closing their sessions.")
+  "Connection to shut down without closing its session, or nil.")
 
 (defun acpe--close-sessions (conns)
   "Ask the agents on CONNS to close their sessions.
@@ -1401,13 +1401,19 @@ Return once all have answered, after `acpe--close-timeout' or on
                  (acpe--capability-p conn '(:sessionCapabilities :close)
                                      '(:session)))
         (push conn pending)
-        (condition-case nil
-            (acpe--request conn 'session/close
-                           `(:sessionId ,(acpe--session-id conn))
-                           ;; An error is as good, there is nothing to retry
-                           (lambda (_result _error)
-                             (setq pending (delq conn pending))))
-          (error (setq pending (delq conn pending))))))
+        ;; Sending blocks if the agent has stopped reading, which must
+        ;; not keep the others from being closed
+        (unless (condition-case nil
+                    (with-timeout ((/ acpe--close-timeout 4.0))
+                      (acpe--request
+                       conn 'session/close
+                       `(:sessionId ,(acpe--session-id conn))
+                       ;; An error is as good, there is nothing to retry
+                       (lambda (_result _error)
+                         (setq pending (delq conn pending))))
+                      t)
+                  ((error quit) nil))
+          (setq pending (delq conn pending)))))
     ;; The sessions are closing, a quit must not keep them or Emacs around
     (condition-case nil
         (while (and (cl-some #'jsonrpc-running-p pending)
@@ -1420,11 +1426,16 @@ Return once all have answered, after `acpe--close-timeout' or on
   "Close the session of CONN and let the agent exit before killing it."
   ;; Replies to other connections can throw out of the wait
   (unwind-protect
-      (unless acpe--inhibit-close
+      (unless (eq conn acpe--inhibit-close)
         (acpe--close-sessions (list conn)))
     (when (jsonrpc-running-p conn)
       (ignore-errors (process-send-eof (jsonrpc--process conn))))
-    (cl-call-next-method)))
+    ;; The agent cannot be written to any more, so do not leave it running
+    (unwind-protect
+        (condition-case nil
+            (cl-call-next-method)
+          (quit nil))
+      (delete-process (jsonrpc--process conn)))))
 
 (defun acpe--kill-emacs ()
   "Close or save all sessions before Emacs exits.
@@ -1944,13 +1955,20 @@ running turn, and reports the end of the turn in a state_update."
   "Disconnect from CONN's session and kill its buffer, without closing it.
 Killing the buffer instead asks the agent to close the session.  Whether
 the agent goes on working once disconnected is up to the agent, which
-sees its input end.  It is killed if it does not exit then."
+sees its input end.  It is killed if it does not exit then.  Over TRAMP
+the agent may not see its input end, and is killed."
   (interactive (list (or acpe--connection (acpe--live-connection))))
-  ;; Otherwise saved as turns end, which this one may not have seen
-  (when (acpe--session-id conn)
-    (acpe--session-save conn))
-  (let ((acpe--inhibit-close t))
-    (kill-buffer (acpe--output-buffer conn))))
+  (let ((buffer (acpe--output-buffer conn)))
+    ;; `acpe-restart' gives the buffer to a new connection
+    (unless (and (buffer-live-p buffer)
+                 (eq conn (buffer-local-value 'acpe--connection buffer)))
+      (user-error "Session is no longer connected"))
+    ;; Otherwise saved as turns end, which this one may not have seen
+    (when (acpe--session-id conn)
+      (with-demoted-errors "[acpe] Saving session failed: %S"
+        (acpe--session-save conn)))
+    (let ((acpe--inhibit-close conn))
+      (kill-buffer buffer))))
 
 (defun acpe-fork (conn)
   "Fork CONN's session into a new session buffer.
@@ -2724,7 +2742,10 @@ for the current project."
             (pop-to-buffer (acpe--output-buffer conn)
                            '((display-buffer-reuse-window display-buffer-same-window))))
         (t
-         (if-let* ((stderr (acpe--shutdown-failed conn)))
+         (if-let* ((stderr
+                    ;; Do not end a session that was there before
+                    (let ((acpe--inhibit-close (and (stringp session) conn)))
+                      (acpe--shutdown-failed conn))))
              (error "%s: %s" (string-trim (error-message-string err)) stderr)
            (signal (car err) (cdr err))))))))
 
