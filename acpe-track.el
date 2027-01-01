@@ -26,7 +26,7 @@
 ;;     follow the agent, like shell.el's dirtrack, so `shell',
 ;;     `find-file' and `vc-dir' start where the agent is working, such
 ;;     as a worktree.  `acpe-dirtrack-functions' decides which
-;;     directories to follow.
+;;     directories to follow.  It leaves remote sessions alone.
 ;;   * `acpe-prtrack' keeps the pull requests the agent creates, checks
 ;;     out or pushes to as buttons in the mode line.
 
@@ -71,8 +71,11 @@ agent changing back."
 The directory is taken from the first of tool call DATA's locations,
 or else from the first `cd' in its command, so commands like `shell',
 `find-file' and `vc-dir' start where the agent is doing its work, such
-as a worktree.  For `acpe-tool-call-functions'."
-  (when-let* ((buffer (acpe--output-buffer conn))
+as a worktree.  Sessions on remote hosts are not followed, as checking
+directories through TRAMP blocks Emacs for each tool call.
+For `acpe-tool-call-functions'."
+  (when-let* (((not (file-remote-p (acpe--working-directory conn))))
+              (buffer (acpe--output-buffer conn))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
       (when-let* ((dir
