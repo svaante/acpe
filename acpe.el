@@ -457,6 +457,9 @@ TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
 (defvar-local acpe--output-end nil
   "Marker before the input prompt; insertion-type t advances it past inserts.")
 
+(defvar acpe--replaying nil
+  "Connection currently replaying session history, or nil.")
+
 (defvar-local acpe--turn-start nil
   "Marker where output of the last prompt sent from this buffer starts.")
 
@@ -552,7 +555,9 @@ TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
                 (acpe--turn-finished
                  conn (plist-get update :stopReason)
                  (map-nested-elt update '(:error :message)))))))
-      ("user_message_chunk"
+      ;; ACP v2 echoes live prompts already displayed by comint.
+      ((and "user_message_chunk"
+            (guard (or (not (acpe--v2-p conn)) (eq conn acpe--replaying))))
        (acpe--flush-thought-chunks conn)
        (acpe--flush-message-chunks conn)
        (when-let* ((content (plist-get update :content))
@@ -1753,14 +1758,14 @@ history into it before responding."
           (acpe-info conn) (plist-get existing :info))
     (acpe--make-prompt-buffer conn)
     ;; ACP v2 resumes a session, replaying its history if asked to
-    (let ((result (acpe--request conn (if (acpe--v2-p conn)
-                                          'session/resume
-                                        'session/load)
-                                 `( :sessionId ,session-id
-                                    :cwd ,(file-local-name cwd)
-                                    ,@(when (acpe--v2-p conn)
-                                        '(:replayFrom (:type "start")))
-                                    ,@(acpe--session-params conn)))))
+    (let* ((acpe--replaying conn)
+           (result (acpe--request
+                    conn (if (acpe--v2-p conn) 'session/resume 'session/load)
+                    `( :sessionId ,session-id
+                       :cwd ,(file-local-name cwd)
+                       ,@(when (acpe--v2-p conn)
+                           '(:replayFrom (:type "start")))
+                       ,@(acpe--session-params conn)))))
       (when-let* ((options (append (plist-get result :configOptions) nil)))
         (setf (acpe--config-options conn) options))
       (acpe--set-slash-commands conn result))
