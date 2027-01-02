@@ -2960,7 +2960,7 @@ already.  CALLBACK is called with no arguments each time an answer has
 changed `acpe--listed-sessions'.
 
 The agents are those with a live connection, `acpe-command', and the
-last one used on each other host with a session store.  Without a live
+last one used on other hosts with a session store and none of these.  Without a live
 connection an agent is started for it, which blocks on other hosts."
   (cl-flet ((ask (key conn)
               (unless (assoc key acpe--listing)
@@ -2975,6 +2975,9 @@ connection an agent is started for it, which blocks on other hosts."
       (ask (cons nil (split-string-and-unquote acpe-command)) nil))
     (dolist (file (cdr (acpe--session-store-files)))
       (when-let* ((remote (file-remote-p file))
+                  ;; The same agent can go by another command there
+                  ((not (cl-find remote acpe--listing
+                                 :key #'caar :test #'equal)))
                   (command (cl-some (lambda (record)
                                       (plist-get record :command))
                                     (acpe--session-store-read file))))
