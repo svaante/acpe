@@ -3072,6 +3072,26 @@ Show ERROR as the output of the session and call CALLBACK with it."
     (with-current-buffer (acpe--output-buffer conn)
       (funcall callback error))))
 
+(defvar acpe--command-history nil
+  "Minibuffer history of `acpe-set-command'.")
+
+;;;###autoload
+(defun acpe-set-command (command)
+  "Set `acpe-command' to COMMAND, for sessions started from now on.
+Interactively, earlier commands are in the minibuffer history, which
+`savehist-mode' saves."
+  (interactive
+   (progn
+     ;; Keep the command being replaced, also when it was not set from here
+     (when acpe-command
+       (add-to-history 'acpe--command-history acpe-command))
+     (list (read-shell-command (format-prompt "ACP command" acpe-command)
+                               nil 'acpe--command-history acpe-command))))
+  (when (string-blank-p command)
+    (setq command (or acpe-command (user-error "No command"))))
+  (setq acpe-command command)
+  (message "[acpe] New sessions run %s" command))
+
 ;;;###autoload
 (defun acpe (&optional existing skip-project session callback)
   "Start an ACP session using `acpe-command'.
