@@ -22,7 +22,8 @@
 ;; A `tabulated-list-mode' menu of acpe sessions.
 ;;
 ;;   * M-x acpe-list to show all live sessions
-;;   * C-u M-x acpe-list to also show stored sessions
+;;   * C-u M-x acpe-list to also show stored sessions, and those that
+;;     agents know of from other clients; g asks the agents again
 ;;   * s in the list to only show sessions in directories matching a regexp
 ;;
 ;; The list is a `next-error' buffer, like *grep*: M-g n and M-g p move
@@ -51,7 +52,8 @@
 (defvar acpe-list-max-entries 50)
 
 (defvar-local acpe-list--show-inactive nil
-  "Non-nil means also list stored sessions without a live connection.")
+  "Non-nil means also list sessions without a live connection.
+Those are stored ones and ones that agents have listed.")
 
 (defvar-local acpe-list--directory-regexp nil
   "If non-nil, only list sessions whose directory matches this regexp.
@@ -88,54 +90,56 @@ Only the largest unit is shown, the help echo has the rest."
 
 (defun acpe--list-entries ()
   "Return `tabulated-list-entries' for all live connections.
-With `acpe-list--show-inactive', also include stored sessions.  With
-`acpe-list--directory-regexp', only those in a matching directory.  The
-ID of an entry is either a connection or a session store record."
-  (cl-remove-if-not
-   (lambda (entry)
-     (or (not acpe-list--directory-regexp)
-         (when-let* ((dir (acpe--list-directory (car entry))))
-           (string-match-p acpe-list--directory-regexp
-                           (directory-file-name dir)))))
-   (append
-    (mapcar
-     (lambda (conn)
-       (list conn
-             (vector
-              (acpe--list-status conn)
-              (acpe--list-since (acpe--updated conn) " ago")
-              (acpe--list-since (acpe--created conn))
-              (if-let* ((dir (acpe--working-directory conn)))
-                  (acpe--list-directory-name dir)
-                "")
-              (acpe--title-propertize
-               (or (acpe--title conn) (acpe--last-prompt conn) "")
-               (acpe--session-id conn))
-              (string-join (map-values (acpe-info conn)) " "))))
-     acpe--connections)
-    (when acpe-list--show-inactive
-      (cl-loop
-       with live = (mapcar #'acpe--session-id acpe--connections)
-       for record in (take acpe-list-max-entries (acpe--session-store-read t))
-       for title = (plist-get record :firstPrompt)
-       for prompt = (plist-get record :lastPrompt)
-       unless (member (plist-get record :sessionId) live)
-       collect
-       (list record
-             (vector
-              (propertize "Off" 'font-lock-face 'shadow)
-              (acpe--list-since (plist-get record :updatedAt) " ago")
-              (acpe--list-since (plist-get record :createdAt))
-              (acpe--list-directory-name (plist-get record :workingDirectory))
-              (acpe--title-propertize (or title prompt "")
-                                      (plist-get record :sessionId))
-              (string-join (map-values (plist-get record :info)) " "))))))))
+With `acpe-list--show-inactive', also include sessions without one.
+With `acpe-list--directory-regexp', only those in a matching directory.
+The ID of an entry is either a connection or a session store record."
+  (cl-flet ((shown-p (id)
+              (or (not acpe-list--directory-regexp)
+                  (when-let* ((dir (acpe--list-directory id)))
+                    (string-match-p acpe-list--directory-regexp
+                                    (directory-file-name dir))))))
+    (append
+     (mapcar
+      (lambda (conn)
+        (list conn
+              (vector
+               (acpe--list-status conn)
+               (acpe--list-since (acpe--updated conn) " ago")
+               (acpe--list-since (acpe--created conn))
+               (if-let* ((dir (acpe--working-directory conn)))
+                   (acpe--list-directory-name dir)
+                 "")
+               (acpe--title-propertize
+                (or (acpe--title conn) (acpe--last-prompt conn) "")
+                (acpe--session-id conn))
+               (string-join (map-values (acpe-info conn)) " "))))
+      (seq-filter #'shown-p acpe--connections))
+     (when acpe-list--show-inactive
+       (cl-loop
+        with live = (mapcar #'acpe--session-id acpe--connections)
+        for record in (take acpe-list-max-entries
+                            (seq-filter #'shown-p
+                                        (acpe--session-store-read t)))
+        for title = (plist-get record :firstPrompt)
+        for prompt = (plist-get record :lastPrompt)
+        unless (member (plist-get record :sessionId) live)
+        collect
+        (list record
+              (vector
+               (propertize "Off" 'font-lock-face 'shadow)
+               (acpe--list-since (plist-get record :updatedAt) " ago")
+               (acpe--list-since (plist-get record :createdAt))
+               (acpe--list-directory-name (plist-get record :workingDirectory))
+               (acpe--title-propertize (or title prompt "")
+                                       (plist-get record :sessionId))
+               (string-join (map-values (plist-get record :info)) " "))))))))
 
 (defun acpe--list-updated (id)
-  "Return the last update time of list entry ID."
-  (if (cl-typep id 'acpe-connection)
-      (acpe--updated id)
-    (plist-get id :updatedAt)))
+  "Return the last update time of list entry ID, or 0 if unknown."
+  (or (if (cl-typep id 'acpe-connection)
+          (acpe--updated id)
+        (plist-get id :updatedAt))
+      0))
 
 (defun acpe--list-updated-less-p (a b)
   "Return non-nil if entry A was updated more recently than entry B."
@@ -160,7 +164,8 @@ ID of an entry is either a connection or a session store record."
   "C-c C-k" #'acpe-list-cancel
   "C-c r"   #'acpe-list-rename
   "d"       #'acpe-list-kill
-  "s"       #'acpe-list-filter-directory)
+  "s"       #'acpe-list-filter-directory
+  "<remap> <revert-buffer>" #'acpe-list-revert)
 
 (define-derived-mode acpe-list-mode tabulated-list-mode "Acpe Menu"
   "Major mode listing acpe sessions.
@@ -299,11 +304,69 @@ An empty REGEXP lists sessions in all directories again."
                                (format " [%s]" acpe-list--directory-regexp)))
   (revert-buffer))
 
+(defun acpe--list-show-listed ()
+  "Update the session list with the sessions agents have listed.
+Point and the windows showing it stay at the same sessions.  Do nothing
+if the list is gone or only shows live sessions."
+  (when-let* ((buffer (get-buffer "*acpe list*"))
+              ((buffer-local-value 'acpe-list--show-inactive buffer)))
+    (with-current-buffer buffer
+      (cl-labels
+          ((session ()
+             ;; The record of a session may have changed
+             (let ((id (tabulated-list-get-id)))
+               (if (cl-typep id 'acpe-connection)
+                   id
+                 (plist-get id :sessionId))))
+           (place (point)
+             (save-excursion
+               (goto-char point)
+               (list (session) (line-number-at-pos) (current-column))))
+           (find (place)
+             (pcase-let ((`(,session ,line ,column) place))
+               (save-excursion
+                 (goto-char (point-min))
+                 (while (not (or (eobp) (equal (session) session)))
+                   (forward-line 1))
+                 ;; It can have been pushed off the end of the list
+                 (when (eobp)
+                   (goto-char (point-min))
+                   (forward-line (1- line)))
+                 (move-to-column column)
+                 (point)))))
+        (let ((here (place (point)))
+              (windows (mapcar (lambda (window)
+                                 (list window
+                                       (place (window-point window))
+                                       (and (> (window-start window) (point-min))
+                                            (place (window-start window)))))
+                               (get-buffer-window-list buffer nil t))))
+          (revert-buffer)
+          (goto-char (find here))
+          (pcase-dolist (`(,window ,point ,start) windows)
+            (set-window-point window (find point))
+            (set-window-start window (if start (find start) (point-min)) t)))))))
+
+(defun acpe--list-ask ()
+  "Ask agents for sessions if the list shows more than live ones."
+  (when acpe-list--show-inactive
+    (acpe--listed-sessions-update acpe-list-max-entries
+                                  #'acpe--list-show-listed)))
+
+(defun acpe-list-revert ()
+  "Update the list of sessions.
+If it shows sessions without a live connection, also ask agents which
+sessions they have.  Those show up as the agents answer."
+  (interactive nil acpe-list-mode)
+  (revert-buffer)
+  (acpe--list-ask))
+
 ;;;###autoload
 (defun acpe-list (&optional show-inactive other-window-p)
   "Display a list of all active acpe sessions.
-With prefix argument SHOW-INACTIVE, also list stored sessions without a
-live connection, across all directories.
+With prefix argument SHOW-INACTIVE, also list sessions without a live
+connection, across all directories.  Those are stored ones, and ones
+that agents have from other clients, which show up as the agents answer.
 OTHER-WINDOW-P says to use another window."
   (interactive "P")
   (with-current-buffer (get-buffer-create "*acpe list*")
@@ -317,7 +380,8 @@ OTHER-WINDOW-P says to use another window."
     (setq next-error-last-buffer (current-buffer))
     (if other-window-p
         (pop-to-buffer (current-buffer) t)
-      (switch-to-buffer (current-buffer)))))
+      (switch-to-buffer (current-buffer)))
+    (acpe--list-ask)))
 
 (declare-function evil-make-overriding-map "ext:evil-core")
 

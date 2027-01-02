@@ -157,6 +157,16 @@ the header line and in `acpe-list', there also for stored sessions."
 Keys come from `acpe--quota-key' and values from the last `quota/status'
 answer or `quota/status_update' notification for that server.")
 
+(defvar acpe--listed-sessions nil
+  "Alist of agents to the sessions they listed last.
+Keys come from `acpe--quota-key' and values are lists of session store
+records.  They are the agent's data and never saved to a store.")
+
+(defvar acpe--listing nil
+  "Alist of agents being asked for their sessions.
+Keys come from `acpe--quota-key' and values are the live connection
+asked, or nil for an agent started to be asked.")
+
 (defvar-local acpe--connection nil
   "Buffer-local `acpe-connection' for prompt and control buffers.")
 
@@ -248,7 +258,9 @@ In ACP v2 the agent reports its state, also for turns it starts on
 its own.  In ACP v1 a turn lasts as long as its prompt request."
   (if (acpe--v2-p conn)
       (member (acpe--state conn) '("running" "requires_action"))
-    (> (jsonrpc-continuation-count conn) 0)))
+    ;; Listing sessions is not a turn
+    (> (jsonrpc-continuation-count conn)
+       (if (rassq conn acpe--listing) 1 0))))
 
 (defun acpe--capability-p (conn v1-path v2-path)
   "Return non-nil if the agent on CONN declares a capability.
@@ -1561,9 +1573,10 @@ See `acpe-toggle-detail-at-point'."
 
 ;;; Session
 
-(defun acpe--request (conn method params &optional callback)
+(defun acpe--request (conn method params &optional callback timeout)
   "Send a request to agent CONN with METHOD and PARAMS.
-If CALLBACK is given, call it with (result error).  Otherwise block."
+If CALLBACK is given, call it with (result error), after TIMEOUT
+seconds with an error if that is non-nil.  Otherwise block."
   (if callback
       (jsonrpc-async-request
        conn method params
@@ -1571,7 +1584,7 @@ If CALLBACK is given, call it with (result error).  Otherwise block."
        :error-fn (lambda (e)
                    (funcall callback nil
                             (plist-get e :message)))
-       :timeout nil
+       :timeout timeout
        :timeout-fn (lambda ()
                      (funcall callback nil "request timeout")))
     (jsonrpc-request conn method params :timeout nil)))
@@ -1735,16 +1748,22 @@ Those are from `acpe-session-store-functions'."
 (defun acpe--session-store-read (&optional file)
   "Return the stored session registry in FILE.
 FILE defaults to `acpe-session-store-file'.  If it is t, return the
-records of all `acpe--session-store-files', latest first.  Working
-directories of records in remote files are remote file names."
+records of all `acpe--session-store-files' and the sessions agents
+have listed, latest first.  Working directories of records in remote
+files are remote file names."
   (if (eq file t)
-      (cl-delete-duplicates
-       (sort (mapcan #'acpe--session-store-read (acpe--session-store-files))
-             (lambda (a b)
-               (> (or (plist-get a :updatedAt) 0)
-                  (or (plist-get b :updatedAt) 0))))
-       :key (lambda (record) (plist-get record :sessionId))
-       :test #'equal :from-end t)
+      (cl-flet ((latest-first (records)
+                  (sort records
+                        (lambda (a b)
+                          (> (or (plist-get a :updatedAt) 0)
+                             (or (plist-get b :updatedAt) 0))))))
+        (latest-first
+         (acpe--listed-sessions-merge
+          (cl-delete-duplicates
+           (latest-first (mapcan #'acpe--session-store-read
+                                 (acpe--session-store-files)))
+           :key (lambda (record) (plist-get record :sessionId))
+           :test #'equal :from-end t))))
     (let ((file (or file acpe-session-store-file)))
       (when (file-exists-p file)
         (condition-case err
@@ -1787,6 +1806,86 @@ directories of records in remote files are remote file names."
     (or (process-get proc 'acpe-command)
         (process-get proc 'remote-command)
         (process-command proc))))
+
+(defun acpe--listed-sessions-merge (records)
+  "Return session store RECORDS with `acpe--listed-sessions' merged in.
+A record keeps its own fields, but takes a newer time and, if it has
+none, a title.  Sessions on hosts that are not connected are left out."
+  (let ((merged (make-hash-table :test #'equal))
+        ;; Prefer to resume with `acpe-command' what several agents list
+        (command (and acpe-command (split-string-and-unquote acpe-command))))
+    (cl-flet ((preferred-p (agent) (equal (cdar agent) command)))
+      (dolist (record records)
+        (puthash (plist-get record :sessionId) record merged))
+      (pcase-dolist (`((,remote . ,_) . ,listed)
+                     (append (seq-filter #'preferred-p acpe--listed-sessions)
+                             (seq-remove #'preferred-p acpe--listed-sessions)))
+        (when (or (null remote) (file-remote-p remote nil t))
+          (dolist (session listed)
+            (let* ((id (plist-get session :sessionId))
+                   (record (gethash id merged))
+                   (updated (plist-get session :updatedAt)))
+              (if (null record)
+                  (puthash id session merged)
+                (setq record (copy-sequence record))
+                (when (> (or updated 0) (or (plist-get record :updatedAt) 0))
+                  (setq record (plist-put record :updatedAt updated)))
+                (unless (plist-get record :firstPrompt)
+                  (setq record (plist-put record :firstPrompt
+                                          (plist-get session :firstPrompt))))
+                (puthash id record merged)))))))
+    (hash-table-values merged)))
+
+(defconst acpe--list-timeout 30
+  "Seconds to wait for an agent to list its sessions.")
+
+(defun acpe--session-list-record (conn session)
+  "Return a session store record for SESSION, as listed by CONN's agent.
+Return nil if it lacks what is needed to resume it."
+  (let ((id (plist-get session :sessionId))
+        (cwd (plist-get session :cwd))
+        (title (plist-get session :title)))
+    (when (and id cwd)
+      `( :sessionId ,id
+         :agentName ,(acpe--agent-name conn)
+         :command ,(acpe--command conn)
+         :workingDirectory ,(file-name-as-directory (acpe--file-name conn cwd))
+         :firstPrompt ,(and title (not (string-blank-p title))
+                            (string-replace "\n" " " title))
+         :updatedAt ,(ignore-errors
+                       (float-time
+                        (date-to-time (plist-get session :updatedAt))))))))
+
+(defun acpe--session-list (conn limit callback &optional cursor records)
+  "Ask the agent on CONN for its sessions, without blocking.
+Follow its pages until there are LIMIT sessions.  Call CALLBACK with a
+list of session store records and nil, or with nil and an error message.
+CURSOR is where to go on after RECORDS."
+  (if (not (acpe--capability-p conn '(:sessionCapabilities :list) '(:session)))
+      (funcall callback nil "Agent does not list sessions")
+    (let ((updated (acpe--updated conn)))
+      (acpe--request
+       conn 'session/list
+       ;; An empty hash table serializes as {}, nil as null
+       (if cursor `(:cursor ,cursor) (make-hash-table))
+       (lambda (result error)
+         (condition-case err
+             (let ((page (append (plist-get result :sessions) nil))
+                   (next (plist-get result :nextCursor)))
+               (setq records
+                     (append records
+                             (delq nil (mapcar
+                                        (lambda (session)
+                                          (acpe--session-list-record
+                                           conn session))
+                                        page))))
+               (if (and next page (not error) (< (length records) limit))
+                   (acpe--session-list conn limit callback next records)
+                 (funcall callback (unless error records) error)))
+           (error (funcall callback nil (error-message-string err)))))
+       acpe--list-timeout)
+      ;; Being asked is no activity in the session
+      (setf (acpe--updated conn) updated))))
 
 (defun acpe--session-save (conn)
   "Persist SESSION-ID for CONN in `acpe-session-store-file'."
@@ -1896,11 +1995,11 @@ an available_commands_update does."
     (acpe--set-slash-commands conn result))
   (acpe--prompt-update-mode-line conn))
 
-(defun acpe--session-start (conn callback &optional version)
-  "Initialize CONN and create a new session on it, without blocking.
-Call CALLBACK with nil once the session is ready, or with an error
-message.  Ask for ACP VERSION, by default `acpe-protocol-version', and
-then for ACP v1 like `acpe--initialize'."
+(defun acpe--initialize-async (conn next callback &optional version)
+  "Initialize CONN without blocking, then call NEXT with no arguments.
+If that or NEXT fails, call CALLBACK with an error message.  Ask for
+ACP VERSION, by default `acpe-protocol-version', and then for ACP v1
+like `acpe--initialize'."
   (let ((version (or version acpe-protocol-version)))
     (cl-flet ((try (function)
                 (condition-case err
@@ -1912,20 +2011,30 @@ then for ACP v1 like `acpe--initialize'."
          (cond ((and (not (eql version 1))
                      (jsonrpc-running-p conn)
                      (or error (eql (plist-get result :protocolVersion) 1)))
-                (try (lambda () (acpe--session-start conn callback 1))))
+                (try (lambda ()
+                       (acpe--initialize-async conn next callback 1))))
                (error (funcall callback error))
                (t
-                (try
-                 (lambda ()
-                   (acpe--initialized conn result)
-                   (acpe--request
-                    conn 'session/new (acpe--session-new-params conn)
-                    (lambda (result error)
-                      (unless error
-                        (condition-case err
-                            (acpe--session-created conn result)
-                          (error (setq error (error-message-string err)))))
-                      (funcall callback error))))))))))))
+                (try (lambda ()
+                       (acpe--initialized conn result)
+                       (funcall next))))))))))
+
+(defun acpe--session-start (conn callback)
+  "Initialize CONN and create a new session on it, without blocking.
+Call CALLBACK with nil once the session is ready, or with an error
+message."
+  (acpe--initialize-async
+   conn
+   (lambda ()
+     (acpe--request
+      conn 'session/new (acpe--session-new-params conn)
+      (lambda (result error)
+        (unless error
+          (condition-case err
+              (acpe--session-created conn result)
+            (error (setq error (error-message-string err)))))
+        (funcall callback error))))
+   callback))
 
 (defun acpe--session-load (conn session-id cwd)
   "Load an existing SESSION-ID on CONN.
@@ -2784,6 +2893,165 @@ The newline goes after the output, which can then still be added to."
 (defvar tramp-use-ssh-controlmaster-options)
 (defvar tramp-ssh-controlmaster-options)
 
+(defun acpe--connect (command directory on-shutdown)
+  "Start the agent COMMAND, a list, in DIRECTORY and return its connection.
+In a remote DIRECTORY it runs on that host, which blocks until it has
+started.  ON-SHUTDOWN is called with the connection once it is closed."
+  (let* ((name (car command))
+         ;; XXX jsonrpc kills " *NAME stderr*" on connect, which
+         ;; would close the stderr pipe of another live connection
+         (conn-name (cl-loop for i from 1
+                             for n = (if (= i 1) name (format "%s<%d>" name i))
+                             unless (get-buffer (format " *%s stderr*" n))
+                             return n)))
+    (make-instance
+     'acpe-connection
+     :name conn-name
+     :agent-name name
+     :working-directory directory
+     :request-dispatcher
+     (lambda (conn method params)
+       (apply #'acpe-handle-request conn method (append params nil)))
+     :notification-dispatcher
+     (lambda (conn method params)
+       (apply #'acpe-handle-notification conn method (append params nil)))
+     :on-shutdown on-shutdown
+     :process
+     (lambda (_c)
+       (when (file-remote-p directory) (require 'tramp-sh))
+       (let ((process-environment (acpe--process-environment
+                                   conn-name directory))
+             ;; Run the agent on the host of a remote directory
+             (default-directory directory)
+             (remote (file-remote-p directory))
+             ;; Sharing an ssh connection with TRAMP's own deadlocks
+             ;; it when TRAMP is used while the agent writes a lot.
+             ;; Without keepalives ssh does not notice a lost network.
+             (tramp-use-ssh-controlmaster-options t)
+             (tramp-ssh-controlmaster-options
+              (concat "-o ControlMaster=no -o ControlPath=none"
+                      " -o ServerAliveInterval=15"
+                      " -o ServerAliveCountMax=3"))
+             (output ""))
+         (let ((proc
+                (make-process
+                 :name conn-name
+                 ;; TRAMP's shell reads input sent before it execs a
+                 ;; pipe process, so it says when it has
+                 :command (if remote
+                              `("sh" "-c" "echo acpe-ready; exec \"$@\""
+                                "sh" ,@command)
+                            command)
+                 :file-handler t
+                 :buffer (generate-new-buffer
+                          (format " *%s output*" conn-name))
+                 ;; Must match the buffer `jsonrpc-process-connection'
+                 ;; creates, otherwise it is killed along with the pipe
+                 :stderr (get-buffer-create
+                          (format "*%s stderr*" conn-name))
+                 :filter (lambda (_proc string)
+                           (setq output (concat output string)))
+                 :connection-type 'pipe
+                 :noquery t
+                 :coding 'utf-8-unix)))
+           (when remote
+             (process-put proc 'acpe-command command)
+             (with-timeout (jsonrpc-default-request-timeout)
+               (while (and (process-live-p proc)
+                           (not (string-search "acpe-ready\n" output)))
+                 (accept-process-output proc 0.1))))
+           proc))))))
+
+(defun acpe--listed-sessions-update (limit callback)
+  "Ask agents for their sessions, without waiting for the answers.
+Each agent is asked for about LIMIT sessions, unless it is being asked
+already.  CALLBACK is called with no arguments each time an answer has
+changed `acpe--listed-sessions'.
+
+The agents are those with a live connection, `acpe-command', and the
+last one used on each other host with a session store.  Without a live
+connection an agent is started for it, which blocks on other hosts."
+  (let (agents)
+    (cl-flet ((add (key conn)
+                (unless (assoc key agents)
+                  (push (cons key conn) agents))))
+      (dolist (conn acpe--connections)
+        (when (and (acpe--initialized-p conn) (jsonrpc-running-p conn))
+          (add (acpe--quota-key conn) conn)))
+      (when acpe-command
+        (add (cons nil (split-string-and-unquote acpe-command)) nil))
+      (dolist (file (cdr (acpe--session-store-files)))
+        (when-let* ((remote (file-remote-p file))
+                    (command (cl-some (lambda (record)
+                                        (plist-get record :command))
+                                      (acpe--session-store-read file))))
+          (add (cons remote command) nil))))
+    (pcase-dolist (`(,key . ,conn) (nreverse agents))
+      (unless (assoc key acpe--listing)
+        (push (cons key conn) acpe--listing)
+        ;; Let the caller show what there is first
+        (acpe--run-at-time 0 #'acpe--listed-sessions-ask
+                           key conn limit callback)))))
+
+(defun acpe--listed-sessions-ask (key conn limit callback)
+  "Ask the agent KEY for its sessions on CONN, or on its own if nil.
+LIMIT and CALLBACK are as for `acpe--listed-sessions-update'.  Errors
+leave the sessions listed before."
+  (let* ((own nil)
+         (finish
+          (lambda (records error)
+            (setq acpe--listing
+                  (cl-remove key acpe--listing :key #'car :test #'equal))
+            (when own
+              (ignore-errors (process-send-eof (jsonrpc--process own))))
+            (unless (or error
+                        (equal records
+                               (cdr (assoc key acpe--listed-sessions))))
+              (setf (alist-get key acpe--listed-sessions nil nil #'equal)
+                    records)
+              (funcall callback)))))
+    (condition-case err
+        (if conn
+            (acpe--session-list conn limit finish)
+          (setq own (acpe--connect-briefly key))
+          (acpe--initialize-async
+           own (lambda () (acpe--session-list own limit finish))
+           (lambda (error) (funcall finish nil error))))
+      (error (funcall finish nil (error-message-string err))))))
+
+(defun acpe--kill-connection-buffers (conn)
+  "Kill the buffers of CONN, which has shut down."
+  (jsonrpc-shutdown conn t)
+  ;; Older versions of jsonrpc leave this one
+  (kill-buffer (jsonrpc-events-buffer conn)))
+
+(defun acpe--connect-briefly (key)
+  "Start the agent KEY to ask it something, and return its connection.
+It is not a session: it is not in `acpe--connections' and goes away
+quietly, at the latest after `acpe--list-timeout'.  KEY is as from
+`acpe--quota-key'."
+  (let* ((remote (car key))
+         (start (float-time))
+         (text (and remote (format "[acpe] Starting %s on %s to list sessions..."
+                                   (cadr key) remote)))
+         (conn (progn
+                 ;; This blocks, say what for
+                 (when text (message "%s" text))
+                 (acpe--connect
+                  (cdr key) (expand-file-name (concat remote "~/"))
+                  ;; jsonrpc is not done with the buffers yet
+                  (lambda (conn)
+                    (acpe--run-at-time 0 #'acpe--kill-connection-buffers
+                                       conn)))))
+         (proc (jsonrpc--process conn))
+         (sentinel (process-sentinel proc)))
+    (when text (message "%sdone (%.1f s)" text (- (float-time) start)))
+    (set-process-sentinel proc (lambda (proc change)
+                                 (let ((inhibit-message t))
+                                   (funcall sentinel proc change))))
+    (acpe--run-at-time acpe--list-timeout #'delete-process proc)
+    conn))
+
 (defun acpe--shutdown-failed (conn)
   "Shut down CONN, whose session could not start.
 Return the end of its stderr if the agent had exited, or nil.  An
@@ -2852,74 +3120,10 @@ for the current project."
     (unless acpe-command (user-error "Set `acpe-command' first"))
     (let* ((cmd-list (split-string-and-unquote acpe-command))
            (name (car cmd-list))
-           ;; XXX jsonrpc kills " *NAME stderr*" on connect, which
-           ;; would close the stderr pipe of another live connection
-           (conn-name (cl-loop for i from 1
-                               for n = (if (= i 1) name (format "%s<%d>" name i))
-                               unless (get-buffer (format " *%s stderr*" n))
-                               return n))
            (working-dir (if skip-project
                             (expand-file-name default-directory)
                           (acpe--project-dir)))
-           (conn
-            (make-instance
-             'acpe-connection
-             :name conn-name
-             :agent-name name
-             :working-directory working-dir
-             :request-dispatcher
-             (lambda (conn method params)
-               (apply #'acpe-handle-request conn method (append params nil)))
-             :notification-dispatcher
-             (lambda (conn method params)
-               (apply #'acpe-handle-notification conn method (append params nil)))
-             :on-shutdown #'acpe--on-shutdown
-             :process
-             (lambda (_c)
-               (when (file-remote-p working-dir) (require 'tramp-sh))
-               (let ((process-environment (acpe--process-environment
-                                           conn-name working-dir))
-                     ;; Run the agent on the host of a remote directory
-                     (default-directory working-dir)
-                     (remote (file-remote-p working-dir))
-                     ;; Sharing an ssh connection with TRAMP's own
-                     ;; deadlocks it when TRAMP is used while the
-                     ;; agent writes a lot.  Without keepalives ssh
-                     ;; does not notice a lost network.
-                     (tramp-use-ssh-controlmaster-options t)
-                     (tramp-ssh-controlmaster-options
-                      (concat "-o ControlMaster=no -o ControlPath=none"
-                              " -o ServerAliveInterval=15"
-                              " -o ServerAliveCountMax=3"))
-                     (output ""))
-                 (let ((proc
-                        (make-process
-                         :name conn-name
-                         ;; TRAMP's shell reads input sent before it
-                         ;; execs a pipe process, so it says when it has
-                         :command (if remote
-                                      `("sh" "-c" "echo acpe-ready; exec \"$@\""
-                                        "sh" ,@cmd-list)
-                                    cmd-list)
-                         :file-handler t
-                         :buffer (generate-new-buffer
-                                  (format " *%s output*" conn-name))
-                         ;; Must match the buffer `jsonrpc-process-connection'
-                         ;; creates, otherwise it is killed along with the pipe
-                         :stderr (get-buffer-create
-                                  (format "*%s stderr*" conn-name))
-                         :filter (lambda (_proc string)
-                                   (setq output (concat output string)))
-                         :connection-type 'pipe
-                         :noquery t
-                         :coding 'utf-8-unix)))
-                   (when remote
-                     (process-put proc 'acpe-command cmd-list)
-                     (with-timeout (jsonrpc-default-request-timeout)
-                       (while (and (process-live-p proc)
-                                   (not (string-search "acpe-ready\n" output)))
-                         (accept-process-output proc 0.1))))
-                   proc))))))
+           (conn (acpe--connect cmd-list working-dir #'acpe--on-shutdown)))
       (push conn acpe--connections)
       (add-hook 'kill-emacs-hook #'acpe--kill-emacs)
       ;; Initialize and open session, then show buffer.
