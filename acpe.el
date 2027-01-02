@@ -209,6 +209,9 @@ Account wide, so shared by all connections.")
    (last-prompt
     :accessor acpe--last-prompt :initform nil
     :documentation "Most recent prompt sent to the agent.")
+   (pending-prompts
+    :accessor acpe--pending-prompts :initform 0
+    :documentation "Number of prompts sent that the agent has not answered.")
    (usage
     :accessor acpe--usage :initform nil
     :documentation "Cons (USED . SIZE) from usage_update.")
@@ -476,9 +479,6 @@ The agent no longer needs an answer, but still expects a reply."
 (defvar-local acpe--output-end nil
   "Marker before the input prompt; insertion-type t advances it past inserts.")
 
-(defvar acpe--replaying nil
-  "Connection currently replaying session history, or nil.")
-
 (defvar-local acpe--turn-start nil
   "Marker where output of the last prompt sent from this buffer starts.")
 
@@ -543,6 +543,14 @@ The agent no longer needs an answer, but still expects a reply."
       (when (> acpe--output-end (point-min))
         (get-text-property (1- acpe--output-end) prop)))))
 
+(defun acpe--output-end-message-p (conn prop update)
+  "Return non-nil if CONN's output ends in the message of chunk UPDATE.
+That is text with property PROP from the message with UPDATE's
+messageId, which ACP v1 chunks may leave out."
+  (and (acpe--output-end-get conn prop)
+       (equal (acpe--output-end-get conn 'acpe-message-id)
+              (plist-get update :messageId))))
+
 (cl-defmethod acpe-handle-notification (_conn (_method (eql quota/status_update))
                                         &key pools &allow-other-keys)
   "Record the account quota POOLS."
@@ -574,15 +582,17 @@ The agent no longer needs an answer, but still expects a reply."
                 (acpe--turn-finished
                  conn (plist-get update :stopReason)
                  (map-nested-elt update '(:error :message)))))))
-      ;; ACP v2 echoes live prompts already displayed by comint.
+      ;; ACP v2 echoes a prompt sent from here, already displayed by
+      ;; comint, before answering it
       ((and "user_message_chunk"
-            (guard (or (not (acpe--v2-p conn)) (eq conn acpe--replaying))))
+            (guard (not (and (acpe--v2-p conn)
+                             (> (acpe--pending-prompts conn) 0)))))
        (acpe--flush-thought-chunks conn)
        (acpe--flush-message-chunks conn)
        (when-let* ((content (plist-get update :content))
                    ((equal (plist-get content :type) "text"))
                    (text (plist-get content :text)))
-         (unless (acpe--output-end-get conn 'acpe-user-message)
+         (unless (acpe--output-end-message-p conn 'acpe-user-message update)
            (acpe--prompt-insert
             conn "\n" (propertize acpe--input-prompt
                                   'font-lock-face 'comint-highlight-prompt
@@ -590,7 +600,8 @@ The agent no longer needs an answer, but still expects a reply."
          (acpe--prompt-insert
           conn (propertize text
                            'font-lock-face 'comint-highlight-input
-                           'acpe-user-message t))
+                           'acpe-user-message t
+                           'acpe-message-id (plist-get update :messageId)))
          ;; Fold the whole message again, chunks may split its prefix
          (with-current-buffer (acpe--output-buffer conn)
            (let ((start (previous-single-property-change
@@ -604,6 +615,8 @@ The agent no longer needs an answer, but still expects a reply."
                                 start)))))))
       ("agent_thought_chunk"
        (acpe--flush-message-chunks conn)
+       (unless (acpe--output-end-message-p conn 'acpe-thought-pending update)
+         (acpe--flush-thought-chunks conn))
        (when-let* ((content (plist-get update :content))
                    ((equal (plist-get content :type) "text"))
                    (text (plist-get content :text)))
@@ -617,6 +630,7 @@ The agent no longer needs an answer, but still expects a reply."
             conn (propertize text
                              'font-lock-face 'shadow
                              'acpe-thought-pending t
+                             'acpe-message-id (plist-get update :messageId)
                              'acpe-detail 'details
                              'acpe-details t
                              'invisible invisible)))))
@@ -625,7 +639,8 @@ The agent no longer needs an answer, but still expects a reply."
        (when-let* ((content (plist-get update :content))
                    ((equal (plist-get content :type) "text"))
                    (text (plist-get content :text)))
-         (unless (acpe--output-end-get conn 'acpe-message-chunk)
+         (unless (acpe--output-end-message-p conn 'acpe-message-chunk update)
+           (acpe--flush-message-chunks conn)
            ;; Separate message from preceding tool call or user
            ;; message with a blank line
            (let ((sep (if (or (acpe--output-end-get conn 'acpe-tool-call-id)
@@ -635,11 +650,34 @@ The agent no longer needs an answer, but still expects a reply."
              (acpe--prompt-insert conn (propertize sep 'acpe-message-chunk t))))
          (acpe--prompt-insert conn (propertize text
                                                'acpe-message-chunk t
-                                               'acpe-message-raw t))
+                                               'acpe-message-raw t
+                                               'acpe-message-id
+                                               (plist-get update :messageId)))
          (when acpe-markdown-command
            (acpe--render-message-chunks conn))))
+      ((and (or "user_message" "agent_message" "agent_thought") kind)
+       ;; Show the content as chunks, a new messageId starts the message
+       (seq-doseq (block (plist-get update :content))
+         (acpe-handle-notification
+          conn 'session/update
+          :sessionId sessionId
+          :update `( :sessionUpdate ,(concat kind "_chunk")
+                     :messageId ,(plist-get update :messageId)
+                     :content ,block))))
       ("tool_call"
        (acpe--insert-tool-call conn update))
+      ("tool_call_content_chunk"
+       ;; Add the content to the tool call's, as an update of all of it
+       (let ((id (plist-get update :toolCallId)))
+         (acpe-handle-notification
+          conn 'session/update
+          :sessionId sessionId
+          :update `( :sessionUpdate "tool_call_update"
+                     :toolCallId ,id
+                     :content ,(vconcat
+                                (plist-get (acpe--tool-call-data conn id)
+                                           :content)
+                                (list (plist-get update :content)))))))
       ("tool_call_update"
        ;; Terminal output is a snapshot of the command output
        (when-let* ((output (or (thread-first update
@@ -693,7 +731,7 @@ The agent no longer needs an answer, but still expects a reply."
                                       ("error"   'error)
                                       ("warning" 'warning)
                                       (_         'shadow)))))
-      ((or "plan" "plan_update")
+      ((or "plan" "plan_update" "plan_removed")
        (acpe--flush-thought-chunks conn)
        (acpe--flush-message-chunks conn)
        ;; TODO Figure out what to do on plan
@@ -1046,6 +1084,18 @@ SHOWN lists the parts in view: `title' for the rest of the title and
         'acpe-tool-call-id id
         'acpe-tool-call-data data
         'acpe-details t)))))
+
+(defun acpe--tool-call-data (conn id)
+  "Return the data of tool call ID in CONN's buffer, or nil if it is not there."
+  (when-let* ((buffer (acpe--output-buffer conn))
+              ((buffer-live-p buffer)))
+    (with-current-buffer buffer
+      (save-excursion
+        (goto-char (point-min))
+        (when-let* ((match (text-property-search-forward
+                            'acpe-tool-call-id id #'equal)))
+          (get-text-property (prop-match-beginning match)
+                             'acpe-tool-call-data))))))
 
 (defun acpe--update-tool-call (conn id &rest updates)
   "Update tool call ID in CONN's buffer with UPDATES.
@@ -1777,14 +1827,13 @@ history into it before responding."
           (acpe-info conn) (plist-get existing :info))
     (acpe--make-prompt-buffer conn)
     ;; ACP v2 resumes a session, replaying its history if asked to
-    (let* ((acpe--replaying conn)
-           (result (acpe--request
-                    conn (if (acpe--v2-p conn) 'session/resume 'session/load)
-                    `( :sessionId ,session-id
-                       :cwd ,(file-local-name cwd)
-                       ,@(when (acpe--v2-p conn)
-                           '(:replayFrom (:type "start")))
-                       ,@(acpe--session-params conn)))))
+    (let ((result (acpe--request
+                   conn (if (acpe--v2-p conn) 'session/resume 'session/load)
+                   `( :sessionId ,session-id
+                      :cwd ,(file-local-name cwd)
+                      ,@(when (acpe--v2-p conn)
+                          '(:replayFrom (:type "start")))
+                      ,@(acpe--session-params conn)))))
       (when-let* ((options (append (plist-get result :configOptions) nil)))
         (setf (acpe--config-options conn) options))
       (acpe--set-slash-commands conn result))
@@ -1934,11 +1983,13 @@ running turn, and reports the end of the turn in a state_update."
     ;; Busy until the agent reports its state
     (when starts-turn
       (setf (acpe--state conn) "running"))
+    (cl-incf (acpe--pending-prompts conn))
     (acpe--request
      conn 'session/prompt
      `( :sessionId ,(acpe--session-id conn)
         :prompt ,prompt)
      (lambda (result error)
+       (cl-decf (acpe--pending-prompts conn))
        (cond ((not (acpe--v2-p conn))
               (acpe--turn-finished conn (plist-get result :stopReason) error))
              ((not error))
