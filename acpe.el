@@ -1832,11 +1832,7 @@ history into it before responding."
     ;; The agent may be in the middle of a message, which goes on below
     (unless (acpe--busy-p conn)
       (acpe--flush-thought-chunks conn)
-      (acpe--flush-message-chunks conn))
-    (with-current-buffer (acpe--output-buffer conn)
-      (unless (and (not (acpe--busy-p conn))
-                   (eq (char-before acpe--output-end) ?\n))
-        (acpe--separate-input-prompt))))
+      (acpe--flush-message-chunks conn)))
   (acpe--prompt-update-mode-line conn))
 
 (defun acpe--session-fork (conn source)
@@ -2647,10 +2643,11 @@ The newline goes after the output, which can then still be added to."
          conn (concat
                "* Welcome to the Acpe prompt *\n"
                "Type /help for a list of commands.\n"
-               "\n"
                (when-let* ((title (or (acpe--title conn)
                                       (acpe--last-prompt conn))))
-                 (format "Session `%s' continued...\n\n" title)))))
+                 (format "\nSession `%s' continued...\n" title)))))
+      ;; Output may come at any time, also before anything is sent
+      (acpe--separate-input-prompt)
       (acpe--prompt-update-mode-line conn))))
 
 
