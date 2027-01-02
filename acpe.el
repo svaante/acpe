@@ -2227,7 +2227,11 @@ ALLOW-ALWAYS sends allow_always instead of allow_once."
       (when (and allow-always chosen
                  (not (yes-or-no-p "Always Allow? ")))
         (user-error "Aborting"))
-      (setf (acpe--pending-permissions conn) (cdr pending))
+      ;; It may have been withdrawn or answered during the question
+      (unless (memq item (acpe--pending-permissions conn))
+        (user-error "The permission request is no longer pending"))
+      (setf (acpe--pending-permissions conn)
+            (remq item (acpe--pending-permissions conn)))
       (if chosen
           (progn
             (jsonrpc-connection-send
