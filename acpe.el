@@ -153,8 +153,9 @@ the header line and in `acpe-list', there also for stored sessions."
   "List of active ACP connections.")
 
 (defvar acpe--quota nil
-  "Pools of the account quota, from the last `quota/status' answer.
-Account wide, so shared by all connections.")
+  "Alist of server keys to account quota pools.
+Keys come from `acpe--quota-key' and values from the last `quota/status'
+answer or `quota/status_update' notification for that server.")
 
 (defvar-local acpe--connection nil
   "Buffer-local `acpe-connection' for prompt and control buffers.")
@@ -671,10 +672,10 @@ Return the position it started at, or nil if it is not there."
                 (setq end beg)))))))
     start))
 
-(cl-defmethod acpe-handle-notification (_conn (_method (eql quota/status_update))
+(cl-defmethod acpe-handle-notification (conn (_method (eql quota/status_update))
                                         &key pools &allow-other-keys)
-  "Record the account quota POOLS."
-  (acpe--set-quota pools))
+  "Record the account quota POOLS for CONN's server."
+  (acpe--set-quota conn pools))
 
 (cl-defmethod acpe-handle-notification (conn (_method (eql session/update))
                                              &key sessionId update &allow-other-keys)
@@ -1692,18 +1693,32 @@ or rejects the request, is asked again in ACP v1."
       (acpe--request conn 'quota/status nil
                      (lambda (result _error)
                        (when result
-                         (acpe--set-quota (plist-get result :pools))))))
+                         (acpe--set-quota conn (plist-get result :pools))))))
     result))
 
-(defun acpe--set-quota (pools)
-  "Set `acpe--quota' to POOLS and update all mode lines."
-  (setq acpe--quota (append pools nil))
-  (force-mode-line-update t))
+(defun acpe--quota-key (conn)
+  "Return the key identifying CONN's server in `acpe--quota'."
+  (when (jsonrpc--process conn)
+    (cons (when-let* ((dir (acpe--working-directory conn)))
+            (file-remote-p dir))
+          (acpe--command conn))))
 
-(defun acpe--quota-meter ()
-  "Return the meter of `acpe--quota' that is closest to its limit."
+(defun acpe--quota-pools (conn)
+  "Return the quota pools for CONN's server."
+  (when-let* ((key (acpe--quota-key conn)))
+    (cdr (assoc key acpe--quota))))
+
+(defun acpe--set-quota (conn pools)
+  "Set the quota for CONN's server to POOLS and update all mode lines."
+  (when-let* ((key (acpe--quota-key conn)))
+    (setf (alist-get key acpe--quota nil nil #'equal)
+          (append pools nil))
+    (force-mode-line-update t)))
+
+(defun acpe--quota-meter (conn)
+  "Return the meter of CONN's quota that is closest to its limit."
   (let (meter)
-    (dolist (pool acpe--quota meter)
+    (dolist (pool (acpe--quota-pools conn) meter)
       (seq-doseq (m (plist-get pool :meters))
         (when (and (numberp (plist-get m :usedPercent))
                    (or (null meter)
@@ -2728,7 +2743,7 @@ The newline goes after the output, which can then still be added to."
                           'help-echo (format "%d of %d context tokens used"
                                              used size))))
            (:eval
-            (when-let* ((meter (acpe--quota-meter)))
+            (when-let* ((meter (acpe--quota-meter acpe--connection)))
               (propertize
                (format "(%d%%%%)" (round (plist-get meter :usedPercent)))
                'face (pcase (plist-get meter :status)
@@ -2745,7 +2760,7 @@ The newline goes after the output, which can then still be added to."
                             "")))
                 (seq-filter (lambda (m) (plist-get m :usedPercent))
                             (seq-mapcat (lambda (p) (plist-get p :meters))
-                                        acpe--quota))
+                                        (acpe--quota-pools acpe--connection)))
                 "\n"))))
            (:eval
             (when-let* ((busy (cl-remove-if-not
