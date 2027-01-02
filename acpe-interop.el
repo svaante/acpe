@@ -361,7 +361,10 @@ Each has :id, :title, :directory, :agent and :updated, open ones also
                    (or (equal (file-name-as-directory
                                (expand-file-name session-directory))
                               directory)
-                       (file-equal-p session-directory directory))))
+                       ;; Do not connect to the hosts of other sessions
+                       (and (equal (file-remote-p session-directory)
+                                   (file-remote-p directory))
+                            (file-equal-p session-directory directory)))))
      collect (plist-put session :updated
                         (format-time-string
                          "%F %T" (plist-get session :updated))))))

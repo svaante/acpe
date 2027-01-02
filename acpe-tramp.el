@@ -26,8 +26,10 @@
 ;; Sessions of other hosts, for `acpe-session-store-functions'.  Each
 ;; host with an open TRAMP connection has its session store listed,
 ;; such as an Emacs on a devbox that is also visited from a laptop, so
-;; `acpe-list' shows and resumes its sessions.  Connections are never
-;; opened for it: visit a host to see its sessions.
+;; `acpe-list' shows and resumes its sessions.  The stores are only
+;; read, sessions resumed from them are saved in the local one.
+;; Connections are never opened for it: visit a host to see the sessions
+;; of its Emacs.
 
 ;;; Code:
 
@@ -42,8 +44,10 @@
 For `acpe-session-store-functions'."
   (when (featurep 'tramp)
     (cl-loop for vec in (tramp-list-connections)
-             for file = (acpe--session-store-file
-                         (tramp-make-tramp-file-name vec "/"))
+             for remote = (file-remote-p (tramp-make-tramp-file-name vec "/"))
+             ;; At the same place relative to the home directory
+             for file = (concat (substring-no-properties remote) "~/"
+                                (file-relative-name acpe-session-store-file "~"))
              when (file-remote-p file nil t)
              collect file)))
 

@@ -90,8 +90,8 @@ leave their sessions as `acpe-disconnect' does."
 (defcustom acpe-session-store-functions '(acpe-tramp-session-stores)
   "Functions returning more session stores to list sessions from.
 Each is called with no arguments and returns a list of files, such
-as the stores of other hosts.  Sessions in them can be resumed, and
-are saved back to the store on the host of their directory."
+as the stores of other hosts.  They are only read: sessions in them can
+be resumed, and are then saved in `acpe-session-store-file'."
   :type 'hook
   :options '(acpe-tramp-session-stores))
 
@@ -1726,15 +1726,6 @@ or rejects the request, is asked again in ACP v1."
                           (plist-get meter :usedPercent))))
           (setq meter m))))))
 
-(defun acpe--session-store-file (&optional directory)
-  "Return the session store for sessions in DIRECTORY.
-That is `acpe-session-store-file', or for a remote DIRECTORY the file
-there at the same place relative to the home directory."
-  (if-let* ((remote (and directory (file-remote-p directory))))
-      (concat (substring-no-properties remote) "~/"
-              (file-relative-name acpe-session-store-file "~"))
-    acpe-session-store-file))
-
 (defun acpe--session-store-files ()
   "Return `acpe-session-store-file' and the other session stores.
 Those are from `acpe-session-store-functions'."
@@ -1766,35 +1757,28 @@ directories of records in remote files are remote file names."
                                  (insert-file-contents file)))
                              (read (current-buffer)))))
               (if-let* ((remote (file-remote-p file)))
-                  (mapcar (lambda (record)
-                            (plist-put (copy-sequence record) :workingDirectory
-                                       (concat (substring-no-properties remote)
-                                               (plist-get record
-                                                          :workingDirectory))))
-                          records)
+                  (cl-loop for record in records
+                           for dir = (plist-get record :workingDirectory)
+                           ;; Hosts reached from there may not be from here
+                           unless (file-remote-p dir)
+                           collect (plist-put
+                                    (copy-sequence record) :workingDirectory
+                                    (concat (substring-no-properties remote)
+                                            dir)))
                 records))
           (error
            (message "[acpe] Could not read session store %s: %s"
                     file (error-message-string err))
            nil))))))
 
-(defun acpe--session-store-write (records &optional file)
-  "Write session RECORDS to FILE, by default `acpe-session-store-file'.
-Working directories in a remote FILE are written local to its host."
-  (let ((file (or file acpe-session-store-file)))
-    (make-directory (file-name-directory file) t)
-    (with-temp-file file
-      (let ((print-length nil)
-            (print-level nil))
-        (prin1 (if (file-remote-p file)
-                   (mapcar (lambda (record)
-                             (plist-put (copy-sequence record) :workingDirectory
-                                        (file-local-name
-                                         (plist-get record :workingDirectory))))
-                           records)
-                 records)
-               (current-buffer))
-        (insert "\n")))))
+(defun acpe--session-store-write (records)
+  "Write session RECORDS to `acpe-session-store-file'."
+  (make-directory (file-name-directory acpe-session-store-file) t)
+  (with-temp-file acpe-session-store-file
+    (let ((print-length nil)
+          (print-level nil))
+      (prin1 records (current-buffer))
+      (insert "\n"))))
 
 (defun acpe--command (conn)
   "Return the command running the agent of CONN."
@@ -1805,9 +1789,8 @@ Working directories in a remote FILE are written local to its host."
         (process-command proc))))
 
 (defun acpe--session-save (conn)
-  "Persist SESSION-ID for CONN in the session store of its directory."
-  (let* ((file (acpe--session-store-file (acpe--working-directory conn)))
-         (records (or (acpe--session-store-read file) '()))
+  "Persist SESSION-ID for CONN in `acpe-session-store-file'."
+  (let* ((records (acpe--session-store-read))
          (record `( :sessionId ,(acpe--session-id conn)
                     :agentName ,(acpe--agent-name conn)
                     :command ,(acpe--command conn)
@@ -1823,8 +1806,7 @@ Working directories in a remote FILE are written local to its host."
     (acpe--session-store-write
      (cons record (cl-remove (acpe--session-id conn) records
                              :key (lambda (entry) (plist-get entry :sessionId))
-                             :test #'equal))
-     file)))
+                             :test #'equal)))))
 
 (defun acpe--server-status ()
   "Return the status of the Emacs server, for emacsclient in agents.
