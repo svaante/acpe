@@ -1261,15 +1261,7 @@ Show it as output rather than as input, leaving any draft alone."
   (with-current-buffer (acpe--output-buffer conn)
     (acpe--fold-delivered (- acpe--output-end (length text))
                           acpe--output-end)
-    ;; Keep the input prompt on a line of its own
-    (save-excursion
-      (goto-char acpe--output-end)
-      (unless (eq (char-after) ?\n)
-        (acpe--with-output
-          (insert "\n"))
-        (set-marker acpe--output-end (1- (point)))
-        (when comint-last-prompt
-          (move-marker (car comint-last-prompt) (point))))))
+    (acpe--separate-input-prompt))
   (acpe-send-prompt conn text))
 
 (defun acpe--render-thought-line (&optional details shown)
@@ -1837,13 +1829,14 @@ history into it before responding."
       (when-let* ((options (append (plist-get result :configOptions) nil)))
         (setf (acpe--config-options conn) options))
       (acpe--set-slash-commands conn result))
-    (acpe--flush-thought-chunks conn)
-    (acpe--flush-message-chunks conn)
-    ;; Replayed output does not end with a newline, live output ends
-    ;; before the newline following the input
+    ;; The agent may be in the middle of a message, which goes on below
+    (unless (acpe--busy-p conn)
+      (acpe--flush-thought-chunks conn)
+      (acpe--flush-message-chunks conn))
     (with-current-buffer (acpe--output-buffer conn)
-      (unless (eq (char-before acpe--output-end) ?\n)
-        (acpe--prompt-insert conn "\n"))))
+      (unless (and (not (acpe--busy-p conn))
+                   (eq (char-before acpe--output-end) ?\n))
+        (acpe--separate-input-prompt))))
   (acpe--prompt-update-mode-line conn))
 
 (defun acpe--session-fork (conn source)
@@ -2525,6 +2518,18 @@ project."
         (when (and comint-last-prompt acpe--output-end)
           (move-marker (car comint-last-prompt) acpe--output-end)))
       (run-hooks 'acpe-output-hook))))
+
+(defun acpe--separate-input-prompt ()
+  "Keep the input prompt on a line of its own.
+The newline goes after the output, which can then still be added to."
+  (save-excursion
+    (goto-char acpe--output-end)
+    (unless (eq (char-after) ?\n)
+      (acpe--with-output
+        (insert "\n"))
+      (set-marker acpe--output-end (1- (point)))
+      (when comint-last-prompt
+        (move-marker (car comint-last-prompt) (point))))))
 
 (defun acpe--emit-input-prompt (conn)
   "Re-emit the input prompt via CONN's dummy comint process."
