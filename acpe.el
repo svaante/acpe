@@ -448,6 +448,25 @@ TOOLCALL is the tool call asking in ACP v1, SUBJECT says what asks in v2."
        :options ,(append options nil)
        :toolCallId ,(plist-get toolCall :toolCallId))))
 
+(defun acpe--reply-cancelled (conn item)
+  "Reply to the pending permission ITEM on CONN with cancelled."
+  (jsonrpc-connection-send conn
+                           :id (plist-get item :id)
+                           :method (plist-get item :method)
+                           :result '(:outcome (:outcome "cancelled"))))
+
+(cl-defmethod acpe-handle-notification (conn (_method (eql $/cancel_request))
+                                             &key requestId &allow-other-keys)
+  "Withdraw the pending permission REQUESTID on CONN.
+The agent no longer needs an answer, but still expects a reply."
+  (when-let* ((item (cl-find requestId (acpe--pending-permissions conn)
+                             :key (lambda (item) (plist-get item :id))
+                             :test #'equal)))
+    (setf (acpe--pending-permissions conn)
+          (remq item (acpe--pending-permissions conn)))
+    (acpe--reply-cancelled conn item)
+    (acpe--update-permission-queue-positions conn)))
+
 
 ;;; Prompt vars
 
@@ -2143,10 +2162,7 @@ inferred."
   (unless (acpe--session-id conn)
     (user-error "No active session"))
   (dolist (item (acpe--pending-permissions conn))
-    (jsonrpc-connection-send conn
-                             :id (plist-get item :id)
-                             :method (plist-get item :method)
-                             :result '(:outcome (:outcome "cancelled"))))
+    (acpe--reply-cancelled conn item))
   (setf (acpe--pending-permissions conn) nil
         (acpe--cancelling conn) t)
   (jsonrpc-notify conn 'session/cancel
