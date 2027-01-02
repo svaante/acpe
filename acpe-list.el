@@ -306,46 +306,29 @@ An empty REGEXP lists sessions in all directories again."
 
 (defun acpe--list-show-listed ()
   "Update the session list with the sessions agents have listed.
-Point and the windows showing it stay at the same sessions.  Do nothing
-if the list is gone or only shows live sessions."
+Point stays at the same session.  Do nothing if the list is gone or only
+shows live sessions."
   (when-let* ((buffer (get-buffer "*acpe list*"))
               ((buffer-local-value 'acpe-list--show-inactive buffer)))
     (with-current-buffer buffer
-      (cl-labels
-          ((session ()
-             ;; The record of a session may have changed
-             (let ((id (tabulated-list-get-id)))
-               (if (cl-typep id 'acpe-connection)
-                   id
-                 (plist-get id :sessionId))))
-           (place (point)
-             (save-excursion
-               (goto-char point)
-               (list (session) (line-number-at-pos) (current-column))))
-           (find (place)
-             (pcase-let ((`(,session ,line ,column) place))
-               (save-excursion
-                 (goto-char (point-min))
-                 (while (not (or (eobp) (equal (session) session)))
-                   (forward-line 1))
-                 ;; It can have been pushed off the end of the list
-                 (when (eobp)
-                   (goto-char (point-min))
-                   (forward-line (1- line)))
-                 (move-to-column column)
-                 (point)))))
-        (let ((here (place (point)))
-              (windows (mapcar (lambda (window)
-                                 (list window
-                                       (place (window-point window))
-                                       (and (> (window-start window) (point-min))
-                                            (place (window-start window)))))
-                               (get-buffer-window-list buffer nil t))))
-          (revert-buffer)
-          (goto-char (find here))
-          (pcase-dolist (`(,window ,point ,start) windows)
-            (set-window-point window (find point))
-            (set-window-start window (if start (find start) (point-min)) t)))))))
+      (cl-flet ((session ()
+                  ;; The record of a session may have changed
+                  (let ((id (tabulated-list-get-id)))
+                    (if (cl-typep id 'acpe-connection)
+                        id
+                      (plist-get id :sessionId)))))
+        (let ((session (session))
+              (line (line-number-at-pos))
+              (column (current-column)))
+          ;; Edits in place, which keeps other windows about where they are
+          (tabulated-list-print nil t)
+          (while (not (or (eobp) (equal (session) session)))
+            (forward-line 1))
+          ;; It can have been pushed off the end of the list
+          (when (eobp)
+            (goto-char (point-min))
+            (forward-line (1- line)))
+          (move-to-column column))))))
 
 (defun acpe--list-ask ()
   "Ask agents for sessions if the list shows more than live ones."

@@ -368,7 +368,9 @@ sentinels would be lost.  TIME, FUNCTION and ARGS are as there."
            (json (json-serialize converted
                                  :null-object nil
                                  :false-object :json-false)))
-      (setf (acpe--updated conn) (current-time))
+      ;; Being asked for sessions is no activity in this one
+      (unless (eq method 'session/list)
+        (setf (acpe--updated conn) (current-time)))
       (process-send-string (jsonrpc--process conn) (concat json "\n"))
       (jsonrpc--event conn 'client
                       :json json
@@ -1808,33 +1810,26 @@ files are remote file names."
         (process-command proc))))
 
 (defun acpe--listed-sessions-merge (records)
-  "Return session store RECORDS with `acpe--listed-sessions' merged in.
+  "Merge `acpe--listed-sessions' into the fresh list of store RECORDS.
 A record keeps its own fields, but takes a newer time and, if it has
 none, a title.  Sessions on hosts that are not connected are left out."
-  (let ((merged (make-hash-table :test #'equal))
-        ;; Prefer to resume with `acpe-command' what several agents list
-        (command (and acpe-command (split-string-and-unquote acpe-command))))
-    (cl-flet ((preferred-p (agent) (equal (cdar agent) command)))
-      (dolist (record records)
-        (puthash (plist-get record :sessionId) record merged))
-      (pcase-dolist (`((,remote . ,_) . ,listed)
-                     (append (seq-filter #'preferred-p acpe--listed-sessions)
-                             (seq-remove #'preferred-p acpe--listed-sessions)))
-        (when (or (null remote) (file-remote-p remote nil t))
-          (dolist (session listed)
-            (let* ((id (plist-get session :sessionId))
-                   (record (gethash id merged))
-                   (updated (plist-get session :updatedAt)))
-              (if (null record)
-                  (puthash id session merged)
-                (setq record (copy-sequence record))
-                (when (> (or updated 0) (or (plist-get record :updatedAt) 0))
-                  (setq record (plist-put record :updatedAt updated)))
-                (unless (plist-get record :firstPrompt)
-                  (setq record (plist-put record :firstPrompt
-                                          (plist-get session :firstPrompt))))
-                (puthash id record merged)))))))
-    (hash-table-values merged)))
+  (pcase-dolist (`((,remote . ,_) . ,sessions) acpe--listed-sessions records)
+    (when (or (null remote) (file-remote-p remote nil t))
+      (dolist (session sessions)
+        (pcase-let (((map :sessionId :updatedAt :firstPrompt) session))
+          (if-let* ((found (cl-member sessionId records :test #'equal
+                                      :key (lambda (record)
+                                             (plist-get record :sessionId))))
+                    (record (car found)))
+              ;; The first of equal keys counts
+              (setcar found
+                      `(,@(when (> (or updatedAt 0)
+                                   (or (plist-get record :updatedAt) 0))
+                            `(:updatedAt ,updatedAt))
+                        ,@(unless (plist-get record :firstPrompt)
+                            `(:firstPrompt ,firstPrompt))
+                        ,@record))
+            (push session records)))))))
 
 (defconst acpe--list-timeout 30
   "Seconds to wait for an agent to list its sessions.")
@@ -1863,29 +1858,25 @@ list of session store records and nil, or with nil and an error message.
 CURSOR is where to go on after RECORDS."
   (if (not (acpe--capability-p conn '(:sessionCapabilities :list) '(:session)))
       (funcall callback nil "Agent does not list sessions")
-    (let ((updated (acpe--updated conn)))
-      (acpe--request
-       conn 'session/list
-       ;; An empty hash table serializes as {}, nil as null
-       (if cursor `(:cursor ,cursor) (make-hash-table))
-       (lambda (result error)
-         (condition-case err
-             (let ((page (append (plist-get result :sessions) nil))
-                   (next (plist-get result :nextCursor)))
-               (setq records
-                     (append records
-                             (delq nil (mapcar
-                                        (lambda (session)
-                                          (acpe--session-list-record
-                                           conn session))
-                                        page))))
-               (if (and next page (not error) (< (length records) limit))
-                   (acpe--session-list conn limit callback next records)
-                 (funcall callback (unless error records) error)))
-           (error (funcall callback nil (error-message-string err)))))
-       acpe--list-timeout)
-      ;; Being asked is no activity in the session
-      (setf (acpe--updated conn) updated))))
+    (acpe--request
+     conn 'session/list
+     ;; An empty hash table serializes as {}, nil as null
+     (if cursor `(:cursor ,cursor) (make-hash-table))
+     (lambda (result error)
+       (condition-case err
+           (let ((page (append (plist-get result :sessions) nil))
+                 (next (plist-get result :nextCursor)))
+             (setq records
+                   (append records
+                           (delq nil (mapcar
+                                      (lambda (session)
+                                        (acpe--session-list-record conn session))
+                                      page))))
+             (if (and next page (not error) (< (length records) limit))
+                 (acpe--session-list conn limit callback next records)
+               (funcall callback (unless error records) error)))
+         (error (funcall callback nil (error-message-string err)))))
+     acpe--list-timeout)))
 
 (defun acpe--session-save (conn)
   "Persist SESSION-ID for CONN in `acpe-session-store-file'."
@@ -2971,27 +2962,23 @@ changed `acpe--listed-sessions'.
 The agents are those with a live connection, `acpe-command', and the
 last one used on each other host with a session store.  Without a live
 connection an agent is started for it, which blocks on other hosts."
-  (let (agents)
-    (cl-flet ((add (key conn)
-                (unless (assoc key agents)
-                  (push (cons key conn) agents))))
-      (dolist (conn acpe--connections)
-        (when (and (acpe--initialized-p conn) (jsonrpc-running-p conn))
-          (add (acpe--quota-key conn) conn)))
-      (when acpe-command
-        (add (cons nil (split-string-and-unquote acpe-command)) nil))
-      (dolist (file (cdr (acpe--session-store-files)))
-        (when-let* ((remote (file-remote-p file))
-                    (command (cl-some (lambda (record)
-                                        (plist-get record :command))
-                                      (acpe--session-store-read file))))
-          (add (cons remote command) nil))))
-    (pcase-dolist (`(,key . ,conn) (nreverse agents))
-      (unless (assoc key acpe--listing)
-        (push (cons key conn) acpe--listing)
-        ;; Let the caller show what there is first
-        (acpe--run-at-time 0 #'acpe--listed-sessions-ask
-                           key conn limit callback)))))
+  (cl-flet ((ask (key conn)
+              (unless (assoc key acpe--listing)
+                (push (cons key conn) acpe--listing)
+                ;; Let the caller show what there is first
+                (acpe--run-at-time 0 #'acpe--listed-sessions-ask
+                                   key conn limit callback))))
+    (dolist (conn acpe--connections)
+      (when (and (acpe--initialized-p conn) (jsonrpc-running-p conn))
+        (ask (acpe--quota-key conn) conn)))
+    (when acpe-command
+      (ask (cons nil (split-string-and-unquote acpe-command)) nil))
+    (dolist (file (cdr (acpe--session-store-files)))
+      (when-let* ((remote (file-remote-p file))
+                  (command (cl-some (lambda (record)
+                                      (plist-get record :command))
+                                    (acpe--session-store-read file))))
+        (ask (cons remote command) nil)))))
 
 (defun acpe--listed-sessions-ask (key conn limit callback)
   "Ask the agent KEY for its sessions on CONN, or on its own if nil.
@@ -3019,38 +3006,27 @@ leave the sessions listed before."
            (lambda (error) (funcall finish nil error))))
       (error (funcall finish nil (error-message-string err))))))
 
-(defun acpe--kill-connection-buffers (conn)
-  "Kill the buffers of CONN, which has shut down."
-  (jsonrpc-shutdown conn t)
-  ;; Older versions of jsonrpc leave this one
-  (kill-buffer (jsonrpc-events-buffer conn)))
-
 (defun acpe--connect-briefly (key)
   "Start the agent KEY to ask it something, and return its connection.
-It is not a session: it is not in `acpe--connections' and goes away
-quietly, at the latest after `acpe--list-timeout'.  KEY is as from
-`acpe--quota-key'."
-  (let* ((remote (car key))
-         (start (float-time))
-         (text (and remote (format "[acpe] Starting %s on %s to list sessions..."
-                                   (cadr key) remote)))
-         (conn (progn
-                 ;; This blocks, say what for
-                 (when text (message "%s" text))
-                 (acpe--connect
-                  (cdr key) (expand-file-name (concat remote "~/"))
-                  ;; jsonrpc is not done with the buffers yet
-                  (lambda (conn)
-                    (acpe--run-at-time 0 #'acpe--kill-connection-buffers
-                                       conn)))))
-         (proc (jsonrpc--process conn))
-         (sentinel (process-sentinel proc)))
-    (when text (message "%sdone (%.1f s)" text (- (float-time) start)))
-    (set-process-sentinel proc (lambda (proc change)
-                                 (let ((inhibit-message t))
-                                   (funcall sentinel proc change))))
-    (acpe--run-at-time acpe--list-timeout #'delete-process proc)
-    conn))
+It is not a session: it is not in `acpe--connections' and goes away at
+the latest after `acpe--list-timeout'.  KEY is as from `acpe--quota-key'."
+  (pcase-let ((`(,remote . ,command) key))
+    ;; This blocks, say what for
+    (when remote
+      (message "[acpe] Starting %s on %s to list sessions..."
+               (car command) remote))
+    (let ((conn (acpe--connect
+                 command (expand-file-name (concat remote "~/"))
+                 (lambda (conn)
+                   ;; jsonrpc is not done with the buffers yet
+                   (acpe--run-at-time
+                    0 (lambda ()
+                        (jsonrpc-shutdown conn t)
+                        ;; Older versions of jsonrpc leave this one
+                        (kill-buffer (jsonrpc-events-buffer conn))))))))
+      (acpe--run-at-time acpe--list-timeout
+                         #'delete-process (jsonrpc--process conn))
+      conn)))
 
 (defun acpe--shutdown-failed (conn)
   "Shut down CONN, whose session could not start.

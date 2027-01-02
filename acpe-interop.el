@@ -323,7 +323,8 @@ the error as its last output."
 (defun acpe/sessions (&optional directory)
   "Return plists of open and saved agent sessions, latest first.
 Each has :id, :title, :directory, :agent and :updated, open ones also
-:buffer and :status.  With DIRECTORY, only sessions started there."
+:buffer and :status.  With DIRECTORY, only sessions started there,
+otherwise only the latest 50 saved ones."
   (let* ((directory (and directory
                          (file-name-as-directory (expand-file-name directory))))
          (open
@@ -340,7 +341,9 @@ Each has :id, :title, :directory, :agent and :updated, open ones also
                          :status (acpe/session-status buffer))))
          (saved
           (cl-loop
-           for record in (acpe--session-store-read t)
+           ;; Agents can list hundreds, which would fill the context
+           for record in (take (if directory most-positive-fixnum 50)
+                               (acpe--session-store-read t))
            for id = (plist-get record :sessionId)
            unless (cl-find id open :key (lambda (session)
                                           (plist-get session :id))
