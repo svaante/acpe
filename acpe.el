@@ -212,6 +212,15 @@ Account wide, so shared by all connections.")
    (pending-prompts
     :accessor acpe--pending-prompts :initform 0
     :documentation "Number of prompts sent that the agent has not answered.")
+   (messages
+    :accessor acpe--messages :initform (make-hash-table :test #'equal)
+    :documentation "Messages in the buffer by `acpe--message-key'.
+The value is `own' for a prompt sent from here, otherwise `shown'.")
+   (held-messages
+    :accessor acpe--held-messages :initform nil
+    :documentation "User messages that may be prompts sent from here.
+A list of (ID MARKER . UPDATES), latest first, see
+`acpe--hold-user-message'.")
    (usage
     :accessor acpe--usage :initform nil
     :documentation "Cons (USED . SIZE) from usage_update.")
@@ -549,7 +558,118 @@ That is text with property PROP from the message with UPDATE's
 messageId, which ACP v1 chunks may leave out."
   (and (acpe--output-end-get conn prop)
        (equal (acpe--output-end-get conn 'acpe-message-id)
-              (plist-get update :messageId))))
+              (acpe--message-key update))))
+
+(defun acpe--message-key (update)
+  "Return what identifies the message of UPDATE, a cons (KIND . ID).
+Message IDs are only unique among messages of the same kind."
+  (cons (string-remove-suffix "_chunk" (plist-get update :sessionUpdate))
+        (plist-get update :messageId)))
+
+(defun acpe--insert-message (conn update &rest strings)
+  "Insert STRINGS, a part of the message of UPDATE, in CONN's buffer."
+  (let ((key (acpe--message-key update)))
+    (when (cdr key)
+      (puthash key 'shown (acpe--messages conn)))
+    (acpe--prompt-insert conn (propertize (apply #'concat strings)
+                                          'acpe-message-id key))))
+
+(defun acpe--hold-user-message (conn update)
+  "Return non-nil if UPDATE is for a user message not to show now.
+The agent sends a copy of each prompt, which is in CONN's buffer already
+if it was sent from here.  The messageId in the reply to the prompt tells
+which one that is, and may come before or after the copy.  Until then
+hold the message, see `acpe--prompt-answered'."
+  (when (and (acpe--v2-p conn)
+             (member (plist-get update :sessionUpdate)
+                     '("user_message" "user_message_chunk")))
+    (pcase (gethash (acpe--message-key update) (acpe--messages conn))
+      ('own t)
+      ('shown nil)
+      ((guard (> (acpe--pending-prompts conn) 0))
+       (let ((id (plist-get update :messageId)))
+         (unless (assoc id (acpe--held-messages conn))
+           (push (list id (with-current-buffer (acpe--output-buffer conn)
+                            (copy-marker acpe--output-end)))
+                 (acpe--held-messages conn)))
+         (push update (cddr (assoc id (acpe--held-messages conn)))))
+       t))))
+
+(defun acpe--prompt-answered (conn id)
+  "Note that CONN's agent answered a prompt, which got the messageId ID.
+ID is nil if the prompt failed.  Once no prompt is left unanswered, show
+the held user messages where they came in, as they are from others."
+  (cl-decf (acpe--pending-prompts conn))
+  (when id
+    (puthash (cons "user_message" id) 'own (acpe--messages conn))
+    (setf (acpe--held-messages conn)
+          (assoc-delete-all id (acpe--held-messages conn))))
+  (when (and (zerop (acpe--pending-prompts conn))
+             (buffer-live-p (acpe--output-buffer conn)))
+    ;; Latest first, so that those at the same position end up in order
+    (pcase-dolist (`(,_ ,marker . ,updates)
+                   (cl-shiftf (acpe--held-messages conn) nil))
+      (with-current-buffer (marker-buffer marker)
+        ;; The message before it may have ended since, with a newline
+        (when (and (< marker acpe--output-end)
+                   (not (eq (char-before marker) ?\n))
+                   (eq (char-after marker) ?\n))
+          (set-marker marker (1+ marker))))
+      (acpe--call-at-output
+       conn marker
+       (lambda ()
+         (dolist (update (reverse updates))
+           (acpe-handle-notification conn 'session/update
+                                     :sessionId (acpe--session-id conn)
+                                     :update update))))
+      (set-marker marker nil))))
+
+(defun acpe--call-at-output (conn pos function)
+  "Call FUNCTION with the output in CONN's buffer ending at POS.
+Set off what it inserts from the output that follows."
+  (when-let* ((buffer (acpe--output-buffer conn))
+              ((buffer-live-p buffer)))
+    (with-current-buffer buffer
+      (if (= pos acpe--output-end)
+          (funcall function)
+        (let ((start (if (markerp pos) (marker-position pos) pos))
+              (acpe--output-end (copy-marker pos t))
+              (comint-last-prompt nil))
+          (funcall function)
+          (acpe--flush-thought-chunks conn)
+          (acpe--flush-message-chunks conn)
+          (when (> acpe--output-end start)
+            (save-excursion
+              (goto-char acpe--output-end)
+              (let ((newlines (- (skip-chars-forward "\n")
+                                 (progn (goto-char acpe--output-end)
+                                        (skip-chars-backward "\n")))))
+                (goto-char acpe--output-end)
+                (acpe--with-output
+                  (insert (make-string (max 0 (- 2 newlines)) ?\n))))))
+          (set-marker acpe--output-end nil))))))
+
+(defun acpe--delete-message (conn update)
+  "Delete the message of UPDATE from CONN's buffer.
+Return the position it started at, or nil if it is not there."
+  (let ((key (acpe--message-key update))
+        (buffer (acpe--output-buffer conn))
+        (start nil))
+    (when (and (gethash key (acpe--messages conn))
+               (buffer-live-p buffer))
+      (remhash key (acpe--messages conn))
+      (with-current-buffer buffer
+        (acpe--with-output
+          ;; Tool calls may have split it
+          (let ((end (marker-position acpe--output-end)))
+            (while (> end (point-min))
+              (let ((beg (previous-single-property-change
+                          end 'acpe-message-id nil (point-min))))
+                (when (equal (get-text-property beg 'acpe-message-id) key)
+                  (delete-region beg end)
+                  (setq start beg))
+                (setq end beg)))))))
+    start))
 
 (cl-defmethod acpe-handle-notification (_conn (_method (eql quota/status_update))
                                         &key pools &allow-other-keys)
@@ -559,7 +679,8 @@ messageId, which ACP v1 chunks may leave out."
 (cl-defmethod acpe-handle-notification (conn (_method (eql session/update))
                                              &key sessionId update &allow-other-keys)
   "Handle session/update UPDATE from CONN for SESSIONID."
-  (when (equal sessionId (acpe--session-id conn))
+  (when (and (equal sessionId (acpe--session-id conn))
+             (not (acpe--hold-user-message conn update)))
     (pcase (plist-get update :sessionUpdate)
       ("available_commands_update"
        (setf (acpe--slash-commands conn)
@@ -582,26 +703,22 @@ messageId, which ACP v1 chunks may leave out."
                 (acpe--turn-finished
                  conn (plist-get update :stopReason)
                  (map-nested-elt update '(:error :message)))))))
-      ;; ACP v2 echoes a prompt sent from here, already displayed by
-      ;; comint, before answering it
-      ((and "user_message_chunk"
-            (guard (not (and (acpe--v2-p conn)
-                             (> (acpe--pending-prompts conn) 0)))))
+      ("user_message_chunk"
        (acpe--flush-thought-chunks conn)
        (acpe--flush-message-chunks conn)
        (when-let* ((content (plist-get update :content))
                    ((equal (plist-get content :type) "text"))
                    (text (plist-get content :text)))
          (unless (acpe--output-end-message-p conn 'acpe-user-message update)
-           (acpe--prompt-insert
-            conn "\n" (propertize acpe--input-prompt
-                                  'font-lock-face 'comint-highlight-prompt
-                                  'acpe-replay-prompt t)))
-         (acpe--prompt-insert
-          conn (propertize text
-                           'font-lock-face 'comint-highlight-input
-                           'acpe-user-message t
-                           'acpe-message-id (plist-get update :messageId)))
+           (acpe--insert-message
+            conn update
+            "\n" (propertize acpe--input-prompt
+                             'font-lock-face 'comint-highlight-prompt
+                             'acpe-replay-prompt t)))
+         (acpe--insert-message
+          conn update (propertize text
+                                  'font-lock-face 'comint-highlight-input
+                                  'acpe-user-message t))
          ;; Fold the whole message again, chunks may split its prefix
          (with-current-buffer (acpe--output-buffer conn)
            (let ((start (previous-single-property-change
@@ -624,16 +741,16 @@ messageId, which ACP v1 chunks may leave out."
                 (invisible (cond ((not pending-p) 'acpe-detail)
                                  ((acpe--output-end-get conn 'invisible)))))
            (unless pending-p
-             (acpe--prompt-insert conn "\n" (acpe--render-thought-line))
+             (acpe--insert-message conn update
+                                   "\n" (acpe--render-thought-line))
              (setq text (concat "\n" text)))
-           (acpe--prompt-insert
-            conn (propertize text
-                             'font-lock-face 'shadow
-                             'acpe-thought-pending t
-                             'acpe-message-id (plist-get update :messageId)
-                             'acpe-detail 'details
-                             'acpe-details t
-                             'invisible invisible)))))
+           (acpe--insert-message
+            conn update (propertize text
+                                    'font-lock-face 'shadow
+                                    'acpe-thought-pending t
+                                    'acpe-detail 'details
+                                    'acpe-details t
+                                    'invisible invisible)))))
       ("agent_message_chunk"
        (acpe--flush-thought-chunks conn)
        (when-let* ((content (plist-get update :content))
@@ -647,23 +764,29 @@ messageId, which ACP v1 chunks may leave out."
                               (acpe--output-end-get conn 'acpe-user-message))
                           "\n\n"
                         "\n")))
-             (acpe--prompt-insert conn (propertize sep 'acpe-message-chunk t))))
-         (acpe--prompt-insert conn (propertize text
-                                               'acpe-message-chunk t
-                                               'acpe-message-raw t
-                                               'acpe-message-id
-                                               (plist-get update :messageId)))
+             (acpe--insert-message
+              conn update (propertize sep 'acpe-message-chunk t))))
+         (acpe--insert-message conn update (propertize text
+                                                       'acpe-message-chunk t
+                                                       'acpe-message-raw t))
          (when acpe-markdown-command
            (acpe--render-message-chunks conn))))
       ((and (or "user_message" "agent_message" "agent_thought") kind)
-       ;; Show the content as chunks, a new messageId starts the message
-       (seq-doseq (block (plist-get update :content))
-         (acpe-handle-notification
-          conn 'session/update
-          :sessionId sessionId
-          :update `( :sessionUpdate ,(concat kind "_chunk")
-                     :messageId ,(plist-get update :messageId)
-                     :content ,block))))
+       ;; Show the content as chunks, a new messageId starts the message.
+       ;; Content replaces that of a message shown before.
+       (let ((show (lambda ()
+                     (seq-doseq (block (plist-get update :content))
+                       (acpe-handle-notification
+                        conn 'session/update
+                        :sessionId sessionId
+                        :update `( :sessionUpdate ,(concat kind "_chunk")
+                                   :messageId ,(plist-get update :messageId)
+                                   :content ,block)))))
+             (start (and (plist-member update :content)
+                         (acpe--delete-message conn update))))
+         (if start
+             (acpe--call-at-output conn start show)
+           (funcall show))))
       ("tool_call"
        (acpe--insert-tool-call conn update))
       ("tool_call_content_chunk"
@@ -1309,9 +1432,12 @@ DETAILS is markdown left for `acpe--render-markdown-region'."
                                acpe--output-end))
                  (details (buffer-substring-no-properties
                            text-start acpe--output-end))
-                 (rendered (acpe--render-thought-line
-                            details
-                            (acpe--detail-shown start acpe--output-end))))
+                 (rendered (propertize
+                            (acpe--render-thought-line
+                             details
+                             (acpe--detail-shown start acpe--output-end))
+                            'acpe-message-id
+                            (get-text-property start 'acpe-message-id))))
             (acpe--with-output
               (delete-region start acpe--output-end)
               (goto-char start)
@@ -1978,7 +2104,8 @@ running turn, and reports the end of the turn in a state_update."
      `( :sessionId ,(acpe--session-id conn)
         :prompt ,prompt)
      (lambda (result error)
-       (cl-decf (acpe--pending-prompts conn))
+       (acpe--prompt-answered conn (and (acpe--v2-p conn)
+                                        (plist-get result :messageId)))
        (cond ((not (acpe--v2-p conn))
               (acpe--turn-finished conn (plist-get result :stopReason) error))
              ((not error))
